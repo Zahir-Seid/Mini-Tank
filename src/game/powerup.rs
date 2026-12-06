@@ -1,0 +1,64 @@
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use super::math::Vec2;
+use super::rng::SplitMix64;
+use super::tuning::Tuning;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PowerUpKind {
+    Shield,
+    RapidFire,
+    MultiShot,
+}
+
+impl PowerUpKind {
+    pub fn duration_ticks(self, tuning: &Tuning) -> u32 {
+        match self {
+            PowerUpKind::Shield => tuning.shield_max_ticks,
+            PowerUpKind::RapidFire => tuning.rapid_ticks,
+            PowerUpKind::MultiShot => tuning.multi_ticks,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PowerUp {
+    /// Deterministic entity id.
+    pub id: u32,
+    pub kind: PowerUpKind,
+    pub position: Vec2,
+    pub active: bool,
+    /// Ticks until this spot respawns after being collected.
+    pub respawn_ticks: u32,
+}
+
+impl PowerUp {
+    pub fn new(id: u32, kind: PowerUpKind, position: Vec2) -> Self {
+        Self {
+            id,
+            kind,
+            position,
+            active: true,
+            respawn_ticks: 0,
+        }
+    }
+
+    pub fn collect(&mut self, tuning: &Tuning, rng: &mut SplitMix64) {
+        self.active = false;
+        self.respawn_ticks = rng.range_u32(
+            tuning.powerup_respawn_min_ticks,
+            tuning.powerup_respawn_max_ticks,
+        );
+    }
+
+    pub fn tick(&mut self) {
+        if !self.active && self.respawn_ticks > 0 {
+            self.respawn_ticks -= 1;
+            if self.respawn_ticks == 0 {
+                self.active = true;
+            }
+        }
+    }
+}

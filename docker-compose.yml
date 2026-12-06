@@ -1,0 +1,52 @@
+version: "3.9"
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: minitank-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: minitank-app
+    ports:
+      - "3000:3000"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      JWT_SECRET: ${JWT_SECRET:-change_this_in_production}
+      JWT_EXPIRY_HOURS: 24
+      REDIS_URL: redis://redis:6379
+      TICK_RATE_HZ: 30
+      MAX_PLAYERS_PER_ROOM: 6
+      RECONNECT_WINDOW_SECS: 5
+      MATCHMAKING_TIMEOUT_SECS: 30
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  redis_data:
+```
+
+---
+
+**`.dockerignore`** — keep the image lean:
+```
+target/
+.git/
+.env
+*.md
+.dockerignore

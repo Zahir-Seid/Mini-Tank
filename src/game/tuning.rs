@@ -1,0 +1,106 @@
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+/// Every gameplay constant lives here. The simulation must not contain
+/// gameplay magic numbers outside this struct.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct Tuning {
+    /// Simulation rate. Informational for the client.
+    pub tick_rate_hz: u32,
+    /// Number of color slots (Classic FFA players).
+    pub color_slots: u8,
+
+    // ---- tank ----
+    pub tank_radius: f32,
+    pub rot_step_deg: f32,
+    pub accel: f32,
+    pub damping: f32,
+
+    // ---- shooting ----
+    pub fire_cooldown: u32,
+    pub rapid_fire_cooldown: u32,
+    pub muzzle_offset: f32,
+    pub bullet_speed: f32,
+    pub bullet_radius: f32,
+    pub bullet_lifetime_ticks: u32,
+    pub bullet_owner_immunity_ticks: u32,
+    pub bullet_substeps: u32,
+
+    // ---- power-ups ----
+    pub shield_max_ticks: u32,
+    pub rapid_ticks: u32,
+    pub multi_ticks: u32,
+    pub multishot_spread_deg: f32,
+    pub powerup_respawn_min_ticks: u32,
+    pub powerup_respawn_max_ticks: u32,
+    pub powerup_pickup_radius: f32,
+
+    // ---- CTF ----
+    pub ctf_respawn_ticks: u32,
+    pub ctf_spawn_shield_ticks: u32,
+    pub flag_return_ticks: u32,
+    pub ctf_captures_to_win: u32,
+    pub ctf_time_limit_ticks: u32,
+    pub flag_pickup_radius: f32,
+    pub flag_capture_radius: f32,
+    /// Movement multiplier while carrying a flag.
+    pub flag_speed_factor: f32,
+
+    // ---- match / round ----
+    pub rounds_to_win: u32,
+    pub countdown_ticks: u32,
+    pub round_over_ticks: u32,
+
+    // ---- obstacles ----
+    pub crate_hits: u8,
+    pub crates_destructible: bool,
+    pub collision_iterations: u32,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            tick_rate_hz: 30,
+            color_slots: 4,
+
+            tank_radius: 22.0,
+            rot_step_deg: 7.0,
+            accel: 0.88,
+            damping: 0.857,
+
+            fire_cooldown: 6,
+            rapid_fire_cooldown: 2,
+            muzzle_offset: 24.0,
+            bullet_speed: 20.0,
+            bullet_radius: 3.0,
+            bullet_lifetime_ticks: 120,
+            bullet_owner_immunity_ticks: 3,
+            bullet_substeps: 4,
+
+            shield_max_ticks: 300,
+            rapid_ticks: 240,
+            multi_ticks: 240,
+            multishot_spread_deg: 12.0,
+            powerup_respawn_min_ticks: 300,
+            powerup_respawn_max_ticks: 600,
+            powerup_pickup_radius: 20.0,
+
+            ctf_respawn_ticks: 120,
+            ctf_spawn_shield_ticks: 60,
+            flag_return_ticks: 300,
+            ctf_captures_to_win: 3,
+            ctf_time_limit_ticks: 9000,
+            flag_pickup_radius: 24.0,
+            flag_capture_radius: 32.0,
+            flag_speed_factor: 0.9,
+
+            rounds_to_win: 3,
+            countdown_ticks: 150,
+            round_over_ticks: 90,
+
+            crate_hits: 3,
+            crates_destructible: true,
+            collision_iterations: 2,
+        }
+    }
+}

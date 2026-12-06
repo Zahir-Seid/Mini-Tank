@@ -1,0 +1,112 @@
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+/// Every message from client must have version + type
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct InboundEnvelope {
+    /// Protocol version — reject if mismatch
+    pub v: u8,
+    #[serde(flatten)]
+    pub payload: ClientMessage,
+}
+
+/// Messages the client sends to the server
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMessage {
+    /// Player input. One button for the whole tank.
+    Input {
+        button: bool,
+        /// Increments on every press edge (client-side).
+        press_seq: u32,
+    },
+    /// Join matchmaking queue
+    MatchmakingJoin {
+        mode: String, // "classic_2" | "classic_3" | "classic_4" | "ctf_2v2" | "ctf_3v3"
+    },
+    /// Leave matchmaking queue
+    MatchmakingLeave,
+    /// Create a private room
+    CreatePrivateRoom {
+        mode: String,
+        map_id: u8,
+    },
+    /// Join a private room via invite code
+    JoinPrivateRoom {
+        invite_code: String,
+    },
+    /// Chat message within the room
+    ChatMessage {
+        content: String,
+    },
+    /// Ping for latency measurement
+    Ping {
+        client_time: u64,
+    },
+}
+
+/// Messages the server sends to clients
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMessage {
+    /// Full game state snapshot every tick
+    Snapshot {
+        v: u8,
+        state: serde_json::Value,
+    },
+    /// Matchmaking found a game
+    MatchFound {
+        room_id: Uuid,
+        countdown_secs: u8,
+    },
+    /// Private room created
+    RoomCreated {
+        room_id: Uuid,
+        invite_code: String,
+    },
+    /// Another player sent a chat message
+    ChatMessage {
+        player_id: Uuid,
+        username: String,
+        content: String,
+    },
+    /// Pong response
+    Pong {
+        client_time: u64,
+        server_time: u64,
+    },
+    /// Generic error to client
+    Error {
+        code: u16,
+        message: String,
+    },
+    /// Player joined the room
+    PlayerJoined {
+        player_id: Uuid,
+        username: String,
+    },
+    /// Player left / disconnected
+    PlayerLeft {
+        player_id: Uuid,
+    },
+    /// Game over
+    GameOver {
+        winner_team: Option<u8>,
+    },
+}
+
+impl ServerMessage {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| {
+            r#"{"type":"error","code":500,"message":"serialization failed"}"#.to_string()
+        })
+    }
+
+    pub fn error(code: u16, message: impl Into<String>) -> Self {
+        ServerMessage::Error {
+            code,
+            message: message.into(),
+        }
+    }
+}

@@ -1,0 +1,182 @@
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use super::math::{forward, wrap_deg, Vec2};
+use super::tuning::Tuning;
+
+/// Screen-space point. Kept as an alias so existing imports keep working.
+pub use super::math::Vec2 as Position;
+
+/// One-button input from a client (or bot).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Input {
+    pub button: bool,
+    pub press_seq: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayerStatus {
+    Alive,
+    /// `respawn_ticks = None` means no respawn (Classic),
+    /// `Some(n)` counts down to a CTF respawn.
+    Dead { respawn_ticks: Option<u32> },
+    Disconnected,
+    /// Alive and controlled by the bot brain.
+    Bot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct Player {
+    /// Player identity (stable across reconnects).
+    pub id: Uuid,
+    pub username: String,
+    /// 0..=3: Red, Blue, Green, Yellow.
+    pub color_slot: u8,
+    /// `Some(0|1)` in CTF, `None` in Classic.
+    pub team: Option<u8>,
+    pub status: PlayerStatus,
+    pub position: Position,
+    /// Degrees, 0 = facing down, positive = clockwise on screen.
+    pub rotation_deg: f32,
+    pub velocity: Vec2,
+    /// +1 or -1: idle spin direction.
+    pub spin_dir: i8,
+    /// Current button state (held this tick).
+    pub held: bool,
+    /// Highest press sequence already consumed.
+    pub last_press_seq: u32,
+    pub fire_cooldown: u32,
+    pub shield_ticks: u32,
+    pub rapid_ticks: u32,
+    pub multi_ticks: u32,
+    pub kills: u32,
+    pub deaths: u32,
+    /// Team id of the flag being carried (0 or 1).
+    pub carrying_flag: Option<u8>,
+}
+
+impl Player {
+    pub fn new(
+        id: Uuid,
+        username: String,
+        color_slot: u8,
+        team: Option<u8>,
+        position: Position,
+    ) -> Self {
+        let spin_dir = if color_slot % 2 == 0 { 1 } else { -1 };
+        Self {
+            id,
+            username,
+            color_slot,
+            team,
+            status: PlayerStatus::Alive,
+            position,
+            rotation_deg: 0.0,
+            velocity: Vec2::ZERO,
+            spin_dir,
+            held: false,
+            last_press_seq: 0,
+            fire_cooldown: 0,
+            shield_ticks: 0,
+            rapid_ticks: 0,
+            multi_ticks: 0,
+            kills: 0,
+            deaths: 0,
+            carrying_flag: None,
+        }
+    }
+
+    pub fn is_alive(&self) -> bool {
+        matches!(self.status, PlayerStatus::Alive | PlayerStatus::Bot)
+    }
+
+    pub fn is_bot(&self) -> bool {
+        matches!(self.status, PlayerStatus::Bot)
+    }
+
+    pub fn is_dead(&self) -> bool {
+        matches!(self.status, PlayerStatus::Dead { .. })
+    }
+
+    pub fn is_disconnected(&self) -> bool {
+        matches!(self.status, PlayerStatus::Disconnected)
+    }
+
+    /// Static wreck: a dead tank in Classic still blocks and absorbs bullets.
+    pub fn is_wreck(&self) -> bool {
+        self.is_dead()
+    }
+
+    pub fn has_shield(&self) -> bool {
+        self.shield_ticks > 0
+    }
+
+    /// Apply one input sample. Returns `true` on a fire edge
+    /// (a `press_seq` we have not consumed yet).
+    pub fn apply_input(&mut self, button: bool, press_seq: u32) -> bool {
+        let fire = press_seq > self.last_press_seq;
+        if fire {
+            self.last_press_seq = press_seq;
+        }
+        self.held = button;
+        fire
+    }
+
+    /// Advance movement/spin for one tick. `speed_factor` is 0.9 while
+    /// carrying a flag, 1.0 otherwise.
+    pub fn step_movement(&mut self, tuning: &Tuning, speed_factor: f32) {
+        if self.held {
+            let thrust = forward(self.rotation_deg) * (tuning.accel * speed_factor);
+            self.velocity += thrust;
+            self.velocity *= tuning.damping;
+        } else {
+            self.rotation_deg =
+                wrap_deg(self.rotation_deg + tuning.rot_step_deg * self.spin_dir as f32);
+            self.velocity = Vec2::ZERO;
+        }
+    }
+
+    /// Must be called when the button goes from held to released,
+    /// after `step_movement` (which rotates once with the old spin).
+    pub fn on_release(&mut self) {
+        self.velocity = Vec2::ZERO;
+        self.spin_dir = -self.spin_dir;
+    }
+
+    pub fn kill(&mut self, respawn_ticks: Option<u32>) {
+        self.deaths += 1;
+        self.held = false;
+        self.velocity = Vec2::ZERO;
+        self.carrying_flag = None;
+        self.shield_ticks = 0;
+        self.rapid_ticks = 0;
+        self.multi_ticks = 0;
+        self.status = PlayerStatus::Dead { respawn_ticks };
+    }
+
+    pub fn respawn(&mut self, position: Position, shield_ticks: u32) {
+        self.position = position;
+        self.rotation_deg = 0.0;
+        self.velocity = Vec2::ZERO;
+        self.held = false;
+        self.status = PlayerStatus::Alive;
+        self.shield_ticks = shield_ticks;
+    }
+
+    pub fn tick_timers(&mut self) {
+        self.fire_cooldown = self.fire_cooldown.saturating_sub(1);
+        self.shield_ticks = self.shield_ticks.saturating_sub(1);
+        self.rapid_ticks = self.rapid_ticks.saturating_sub(1);
+        self.multi_ticks = self.multi_ticks.saturating_sub(1);
+    }
+
+    pub fn fire_cooldown_for(&self, tuning: &Tuning) -> u32 {
+        if self.rapid_ticks > 0 {
+            tuning.rapid_fire_cooldown
+        } else {
+            tuning.fire_cooldown
+        }
+    }
+}
