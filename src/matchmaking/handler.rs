@@ -1,29 +1,13 @@
-use axum::{extract::State, Json};
+use axum::{Extension, Json, extract::State};
 use serde::{Deserialize, Serialize};
+use tracing::info;
 use utoipa::ToSchema;
 use uuid::Uuid;
-use tracing::info;
 
+use super::service;
 use crate::AppState;
-use crate::error::{AppError, AppResult};
-use crate::room::actor::{RoomConfig, spawn_room};
-use crate::game::state::GameMode;
-use super::queue::MatchmakingQueue;
-
-// -------------------------------------------------------
-// Mode helpers
-// -------------------------------------------------------
-
-fn parse_mode(mode: &str) -> AppResult<(GameMode, usize)> {
-    match mode {
-        "classic_2" => Ok((GameMode::Classic, 2)),
-        "classic_3" => Ok((GameMode::Classic, 3)),
-        "classic_4" => Ok((GameMode::Classic, 4)),
-        "ctf_2v2" => Ok((GameMode::Ctf, 4)),
-        "ctf_3v3" => Ok((GameMode::Ctf, 6)),
-        _ => Err(AppError::InvalidGameMode),
-    }
-}
+use crate::auth::jwt::Claims;
+use crate::error::AppResult;
 
 // -------------------------------------------------------
 // Request / Response types
@@ -31,7 +15,6 @@ fn parse_mode(mode: &str) -> AppResult<(GameMode, usize)> {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct JoinQueueRequest {
-    pub player_id: Uuid,
     pub mode: String,
 }
 
@@ -51,7 +34,6 @@ pub struct MatchFoundInfo {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct LeaveQueueRequest {
-    pub player_id: Uuid,
     pub mode: String,
 }
 
@@ -62,7 +44,6 @@ pub struct LeaveQueueResponse {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreatePrivateRoomRequest {
-    pub player_id: Uuid,
     pub mode: String,
     pub map_id: u8,
 }
@@ -71,6 +52,16 @@ pub struct CreatePrivateRoomRequest {
 pub struct CreatePrivateRoomResponse {
     pub room_id: Uuid,
     pub invite_code: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct JoinPrivateRoomRequest {
+    pub invite_code: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct JoinPrivateRoomResponse {
+    pub room_id: Uuid,
 }
 
 // -------------------------------------------------------
@@ -91,76 +82,24 @@ pub struct CreatePrivateRoomResponse {
 )]
 pub async fn join_queue(
     State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
     Json(body): Json<JoinQueueRequest>,
 ) -> AppResult<Json<JoinQueueResponse>> {
-    let (game_mode, required_players) = parse_mode(&body.mode)?;
+    let player_id = claims.player_id()?;
+    let outcome = service::join_queue(&state, player_id, &claims.username, &body.mode).await?;
 
-    let mut queue = MatchmakingQueue::new(state.redis.clone());
-
-    // Enqueue player
-    queue.enqueue(&body.mode, body.player_id).await?;
-
-    // Try to form a group immediately
-    if let Some(players) = queue.try_pop_group(&body.mode, required_players).await? {
-        let room_id = Uuid::new_v4();
-
-        let room_config = RoomConfig {
-            room_id,
-            mode: game_mode,
-            map_id: 1, // default map — will be selectable later
-            max_players: required_players,
-            reconnect_window_secs: state.config.reconnect_window_secs,
-        };
-
-        let (cmd_tx, _broadcast_rx) = spawn_room(
-            room_config,
-            state.config.clone(),
-            state.room_manager.clone(),
-        );
-
-        // Register room handle
-        let handle = crate::room::handle::RoomHandle::new(room_id, cmd_tx);
-        state.room_manager.register(handle).await;
-
-        // Record room assignment for each player in Redis
-        for &pid in &players {
-            queue.set_player_room(pid, room_id).await?;
-        }
-
-        // Send join command for each player
-        let room_handle = state.room_manager.get(room_id).await?;
-        for pid in &players {
-            // Username lookup will come from DB in future
-            room_handle.player_join(*pid, pid.to_string()).await?;
-        }
-
-        // Start countdown
-        room_handle.start_countdown().await?;
-
-        info!(
-            room_id = %room_id,
-            players = ?players,
-            mode = %body.mode,
-            "Match found — room created"
-        );
-
-        return Ok(Json(JoinQueueResponse {
-            queued: true,
-            mode: body.mode,
-            match_found: Some(MatchFoundInfo { room_id, player_ids: players }),
-        }));
+    let match_found = outcome.match_found.map(|formed| MatchFoundInfo {
+        room_id: formed.room_id,
+        player_ids: formed.players,
+    });
+    if let Some(found) = &match_found {
+        info!(room_id = %found.room_id, player_id = %player_id, "Match found from HTTP");
     }
 
-    info!(
-        player_id = %body.player_id,
-        mode = %body.mode,
-        "Player queued — waiting for match"
-    );
-
     Ok(Json(JoinQueueResponse {
-        queued: true,
+        queued: outcome.queued,
         mode: body.mode,
-        match_found: None,
+        match_found,
     }))
 }
 
@@ -177,11 +116,11 @@ pub async fn join_queue(
 )]
 pub async fn leave_queue(
     State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
     Json(body): Json<LeaveQueueRequest>,
 ) -> AppResult<Json<LeaveQueueResponse>> {
-    let mut queue = MatchmakingQueue::new(state.redis.clone());
-    queue.dequeue(&body.mode, body.player_id).await?;
-
+    let player_id = claims.player_id()?;
+    service::leave_queue(&state, player_id, &body.mode).await?;
     Ok(Json(LeaveQueueResponse { removed: true }))
 }
 
@@ -198,47 +137,38 @@ pub async fn leave_queue(
 )]
 pub async fn create_private_room(
     State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
     Json(body): Json<CreatePrivateRoomRequest>,
 ) -> AppResult<Json<CreatePrivateRoomResponse>> {
-    let (game_mode, max_players) = parse_mode(&body.mode)?;
+    let player_id = claims.player_id()?;
+    let (room_id, invite_code) =
+        service::create_private_room(&state, player_id, &claims.username, &body.mode, body.map_id)
+            .await?;
 
-    let room_id = Uuid::new_v4();
-    // Invite code: first 8 chars of room UUID uppercased
-    let invite_code = room_id.to_string()[..8].to_uppercase();
-
-    let room_config = RoomConfig {
+    Ok(Json(CreatePrivateRoomResponse {
         room_id,
-        mode: game_mode,
-        map_id: body.map_id,
-        max_players,
-        reconnect_window_secs: state.config.reconnect_window_secs,
-    };
+        invite_code,
+    }))
+}
 
-    let (cmd_tx, _broadcast_rx) = spawn_room(
-        room_config,
-        state.config.clone(),
-        state.room_manager.clone(),
-    );
-
-    let handle = crate::room::handle::RoomHandle::new(room_id, cmd_tx);
-    state.room_manager.register(handle).await;
-
-    // Store invite code → room_id mapping in Redis
-    let mut redis = state.redis.clone();
-    redis::cmd("SET")
-        .arg(format!("invite:{}", invite_code))
-        .arg(room_id.to_string())
-        .arg("EX")
-        .arg(3600u64)
-        .query_async::<String>(&mut redis)
-        .await
-        .map_err(AppError::Redis)?;
-
-    info!(
-        room_id = %room_id,
-        invite_code = %invite_code,
-        "Private room created"
-    );
-
-    Ok(Json(CreatePrivateRoomResponse { room_id, invite_code }))
+/// Join a private room by invite code
+#[utoipa::path(
+    post,
+    path = "/matchmaking/private/join",
+    tag = "matchmaking",
+    request_body = JoinPrivateRoomRequest,
+    responses(
+        (status = 200, description = "Joined private room", body = JoinPrivateRoomResponse),
+        (status = 404, description = "Invite code not found"),
+    )
+)]
+pub async fn join_private_room(
+    State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
+    Json(body): Json<JoinPrivateRoomRequest>,
+) -> AppResult<Json<JoinPrivateRoomResponse>> {
+    let player_id = claims.player_id()?;
+    let room_id =
+        service::join_private_room(&state, player_id, &claims.username, &body.invite_code).await?;
+    Ok(Json(JoinPrivateRoomResponse { room_id }))
 }

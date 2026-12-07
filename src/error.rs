@@ -1,7 +1,7 @@
 use axum::{
+    Json,
     http::StatusCode,
     response::{IntoResponse, Response},
-    Json,
 };
 use serde::Serialize;
 use thiserror::Error;
@@ -49,6 +49,9 @@ pub enum AppError {
     #[error("Invalid game mode")]
     InvalidGameMode,
 
+    #[error("Invalid map for this mode")]
+    InvalidMap,
+
     #[error("Game already started")]
     GameAlreadyStarted,
 
@@ -90,6 +93,7 @@ impl IntoResponse for AppError {
             AppError::PlayerAlreadyInRoom => StatusCode::CONFLICT,
 
             AppError::InvalidGameMode => StatusCode::BAD_REQUEST,
+            AppError::InvalidMap => StatusCode::BAD_REQUEST,
             AppError::GameAlreadyStarted => StatusCode::CONFLICT,
 
             AppError::Redis(_) => StatusCode::SERVICE_UNAVAILABLE,

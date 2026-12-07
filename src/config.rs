@@ -9,7 +9,14 @@ pub struct Config {
     pub jwt_expiry_hours: u64,
     pub redis_url: String,
     pub tick_rate_hz: u64,
-    pub max_players_per_room: usize,
+    /// Countdown before each round starts, in seconds.
+    pub countdown_secs: u64,
+    /// Per-mode room sizes. `MAX_PLAYERS_PER_ROOM` is no longer global.
+    pub max_players_classic_2: usize,
+    pub max_players_classic_3: usize,
+    pub max_players_classic_4: usize,
+    pub max_players_ctf_2v2: usize,
+    pub max_players_ctf_3v3: usize,
     pub reconnect_window_secs: u64,
     pub matchmaking_timeout_secs: u64,
 }
@@ -23,8 +30,7 @@ impl Config {
             port: env::var("PORT")
                 .unwrap_or_else(|_| "3000".to_string())
                 .parse()?,
-            jwt_secret: env::var("JWT_SECRET")
-                .expect("JWT_SECRET must be set"),
+            jwt_secret: env::var("JWT_SECRET").expect("JWT_SECRET must be set"),
             jwt_expiry_hours: env::var("JWT_EXPIRY_HOURS")
                 .unwrap_or_else(|_| "24".to_string())
                 .parse()?,
@@ -33,9 +39,14 @@ impl Config {
             tick_rate_hz: env::var("TICK_RATE_HZ")
                 .unwrap_or_else(|_| "30".to_string())
                 .parse()?,
-            max_players_per_room: env::var("MAX_PLAYERS_PER_ROOM")
-                .unwrap_or_else(|_| "6".to_string())
+            countdown_secs: env::var("COUNTDOWN_SECS")
+                .unwrap_or_else(|_| "5".to_string())
                 .parse()?,
+            max_players_classic_2: parse_usize("MAX_PLAYERS_CLASSIC_2", 2)?,
+            max_players_classic_3: parse_usize("MAX_PLAYERS_CLASSIC_3", 3)?,
+            max_players_classic_4: parse_usize("MAX_PLAYERS_CLASSIC_4", 4)?,
+            max_players_ctf_2v2: parse_usize("MAX_PLAYERS_CTF_2V2", 4)?,
+            max_players_ctf_3v3: parse_usize("MAX_PLAYERS_CTF_3V3", 6)?,
             reconnect_window_secs: env::var("RECONNECT_WINDOW_SECS")
                 .unwrap_or_else(|_| "5".to_string())
                 .parse()?,
@@ -48,5 +59,23 @@ impl Config {
     /// Tick interval in milliseconds (33ms at 30Hz)
     pub fn tick_interval_ms(&self) -> u64 {
         1000 / self.tick_rate_hz
+    }
+
+    pub fn max_players_for(&self, mode: &str) -> Option<usize> {
+        match mode {
+            "classic_2" => Some(self.max_players_classic_2),
+            "classic_3" => Some(self.max_players_classic_3),
+            "classic_4" => Some(self.max_players_classic_4),
+            "ctf_2v2" => Some(self.max_players_ctf_2v2),
+            "ctf_3v3" => Some(self.max_players_ctf_3v3),
+            _ => None,
+        }
+    }
+}
+
+fn parse_usize(key: &str, default: usize) -> Result<usize> {
+    match env::var(key) {
+        Ok(value) => Ok(value.parse()?),
+        Err(_) => Ok(default),
     }
 }
