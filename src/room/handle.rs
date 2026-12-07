@@ -1,44 +1,91 @@
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc, oneshot};
 use uuid::Uuid;
-use crate::error::{AppError, AppResult};
-use super::commands::{RoomCommand, PlayerInput};
 
-/// Cheap to clone — just wraps the channel sender
+use crate::error::{AppError, AppResult};
+use crate::game::snapshot::RoomStateDto;
+
+use super::commands::RoomCommand;
+
+/// Cheap to clone — wraps the command sender and the snapshot broadcaster.
 #[derive(Clone)]
 pub struct RoomHandle {
     pub room_id: Uuid,
-    pub sender: mpsc::Sender<RoomCommand>,
+    sender: mpsc::Sender<RoomCommand>,
+    broadcast_tx: broadcast::Sender<String>,
 }
 
 impl RoomHandle {
-    pub fn new(room_id: Uuid, sender: mpsc::Sender<RoomCommand>) -> Self {
-        Self { room_id, sender }
+    pub fn new(
+        room_id: Uuid,
+        sender: mpsc::Sender<RoomCommand>,
+        broadcast_tx: broadcast::Sender<String>,
+    ) -> Self {
+        Self {
+            room_id,
+            sender,
+            broadcast_tx,
+        }
+    }
+
+    /// Subscribe to the room's per-tick snapshot stream.
+    pub fn subscribe(&self) -> broadcast::Receiver<String> {
+        self.broadcast_tx.subscribe()
     }
 
     async fn send(&self, cmd: RoomCommand) -> AppResult<()> {
-        self.sender.send(cmd).await.map_err(|_| {
-            AppError::RoomNotFound(self.room_id.to_string())
+        self.sender
+            .send(cmd)
+            .await
+            .map_err(|_| AppError::RoomNotFound(self.room_id.to_string()))
+    }
+
+    pub async fn join(&self, player_id: Uuid, username: String) -> AppResult<()> {
+        self.send(RoomCommand::Join {
+            player_id,
+            username,
         })
+        .await
     }
 
-    pub async fn player_join(&self, player_id: Uuid, username: String) -> AppResult<()> {
-        self.send(RoomCommand::PlayerJoin { player_id, username }).await
+    pub async fn add_bot(&self, player_id: Uuid, username: String) -> AppResult<()> {
+        self.send(RoomCommand::AddBot {
+            player_id,
+            username,
+        })
+        .await
     }
 
-    pub async fn player_input(&self, input: PlayerInput) -> AppResult<()> {
-        self.send(RoomCommand::PlayerInput(input)).await
+    pub async fn input(&self, player_id: Uuid, button: bool, press_seq: u32) -> AppResult<()> {
+        self.send(RoomCommand::Input {
+            player_id,
+            button,
+            press_seq,
+        })
+        .await
     }
 
-    pub async fn player_disconnect(&self, player_id: Uuid) -> AppResult<()> {
-        self.send(RoomCommand::PlayerDisconnect { player_id }).await
+    pub async fn disconnect(&self, player_id: Uuid) -> AppResult<()> {
+        self.send(RoomCommand::Disconnect { player_id }).await
     }
 
-    pub async fn player_reconnect(&self, player_id: Uuid) -> AppResult<()> {
-        self.send(RoomCommand::PlayerReconnect { player_id }).await
+    pub async fn reconnect(&self, player_id: Uuid) -> AppResult<()> {
+        self.send(RoomCommand::Reconnect { player_id }).await
     }
 
-    pub async fn start_countdown(&self) -> AppResult<()> {
-        self.send(RoomCommand::StartCountdown).await
+    pub async fn rematch(&self, player_id: Uuid) -> AppResult<()> {
+        self.send(RoomCommand::Rematch { player_id }).await
+    }
+
+    pub async fn chat(&self, player_id: Uuid, content: String) -> AppResult<()> {
+        self.send(RoomCommand::Chat { player_id, content }).await
+    }
+
+    /// Fetch the static room state (map, mode, roster, tuning) once.
+    pub async fn room_state(&self) -> AppResult<RoomStateDto> {
+        let (reply, rx) = oneshot::channel();
+        self.send(RoomCommand::RequestRoomState { reply }).await?;
+        rx.await
+            .map_err(|_| AppError::RoomNotFound(self.room_id.to_string()))
     }
 
     pub async fn shutdown(&self) -> AppResult<()> {

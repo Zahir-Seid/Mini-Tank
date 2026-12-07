@@ -3,8 +3,8 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
-use crate::error::{AppError, AppResult};
 use super::handle::RoomHandle;
+use crate::error::{AppError, AppResult};
 
 /// Shared across the whole app via Arc
 #[derive(Clone, Default)]

@@ -1,18 +1,23 @@
+use std::collections::HashSet;
 use std::sync::Arc;
-use tokio::sync::mpsc;
-use tokio::time::{interval, Duration};
+
+use redis::aio::ConnectionManager;
+use tokio::sync::{broadcast, mpsc};
+use tokio::time::{Duration, interval};
 use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::config::Config;
-use crate::game::bot::{nearest_target, BotBrain};
+use crate::game::bot::{BotBrain, nearest_target};
 use crate::game::map::GameMap;
 use crate::game::math::Vec2;
-use crate::game::player::{Input, Player, PlayerStatus};
+use crate::game::player::{Controller, Input, Player, PlayerStatus};
 use crate::game::rng::SplitMix64;
 use crate::game::state::{GameMode, GameState};
+use crate::ws::messages::{PROTOCOL_VERSION, ServerMessage};
 
-use super::commands::{PlayerInput, RoomCommand};
+use super::commands::RoomCommand;
+use super::handle::RoomHandle;
 use super::manager::RoomManager;
 
 #[derive(Debug, Clone)]
@@ -21,7 +26,9 @@ pub struct RoomConfig {
     pub mode: GameMode,
     pub map_id: u8,
     pub max_players: usize,
-    pub reconnect_window_secs: u64,
+    pub powerups_enabled: bool,
+    /// Set for private rooms so cleanup can delete `invite:{code}`.
+    pub invite_code: Option<String>,
 }
 
 struct DisconnectTimer {
@@ -35,8 +42,13 @@ pub struct RoomActor {
     state: GameState,
     rx: mpsc::Receiver<RoomCommand>,
     room_manager: RoomManager,
+    redis: ConnectionManager,
     disconnect_timers: Vec<DisconnectTimer>,
-    broadcast_tx: tokio::sync::broadcast::Sender<String>,
+    rematch_votes: HashSet<Uuid>,
+    had_humans: bool,
+    /// Phase of the previous tick, to emit `round_over` / `match_over` once.
+    last_phase: crate::game::phase::GamePhase,
+    broadcast_tx: broadcast::Sender<String>,
 }
 
 impl RoomActor {
@@ -45,14 +57,21 @@ impl RoomActor {
         app_config: Arc<Config>,
         rx: mpsc::Receiver<RoomCommand>,
         room_manager: RoomManager,
-        broadcast_tx: tokio::sync::broadcast::Sender<String>,
+        redis: ConnectionManager,
+        broadcast_tx: broadcast::Sender<String>,
     ) -> Self {
         let map = GameMap::by_id(config.map_id)
-            .or_else(|| GameMap::by_id(1))
-            .expect("map 1 must exist");
+            .or_else(|| GameMap::by_id(GameMap::default_for(config.mode == GameMode::Ctf)))
+            .expect("default map must exist");
 
         let seed = config.room_id.as_u128() as u64;
-        let state = GameState::new(config.mode, map, Default::default(), seed);
+        let tuning = crate::game::tuning::Tuning {
+            countdown_ticks: (app_config.countdown_secs * app_config.tick_rate_hz) as u32,
+            ..Default::default()
+        };
+        let state =
+            GameState::with_powerups(config.mode, map, tuning, seed, config.powerups_enabled);
+        let last_phase = state.phase.clone();
 
         Self {
             config,
@@ -60,7 +79,11 @@ impl RoomActor {
             state,
             rx,
             room_manager,
+            redis,
             disconnect_timers: Vec::new(),
+            rematch_votes: HashSet::new(),
+            had_humans: false,
+            last_phase,
             broadcast_tx,
         }
     }
@@ -83,66 +106,108 @@ impl RoomActor {
                     }
                 }
                 _ = tick_interval.tick() => {
-                    self.tick();
+                    if self.tick() {
+                        info!(room_id = %self.config.room_id, "Room cleanup triggered");
+                        break;
+                    }
                 }
             }
         }
 
-        self.room_manager.remove(self.config.room_id).await;
-        info!(room_id = %self.config.room_id, "Room removed from registry");
+        self.cleanup().await;
     }
 
     fn handle_command(&mut self, cmd: RoomCommand) {
         match cmd {
-            RoomCommand::PlayerJoin { player_id, username } => {
-                self.handle_join(player_id, username);
+            RoomCommand::Join {
+                player_id,
+                username,
+            } => self.handle_join(player_id, username),
+            RoomCommand::AddBot {
+                player_id,
+                username,
+            } => self.handle_add_bot(player_id, username),
+            RoomCommand::Input {
+                player_id,
+                button,
+                press_seq,
+            } => {
+                self.state
+                    .queue_input(player_id, Input { button, press_seq });
             }
-            RoomCommand::PlayerInput(input) => {
-                self.state.queue_input(
-                    input.player_id,
-                    Input {
-                        button: input.button,
-                        press_seq: input.press_seq,
-                    },
-                );
-            }
-            RoomCommand::PlayerDisconnect { player_id } => {
-                self.handle_disconnect(player_id);
-            }
-            RoomCommand::PlayerReconnect { player_id } => {
-                self.handle_reconnect(player_id);
-            }
-            RoomCommand::StartCountdown => {
-                self.state.start_countdown();
-                info!(room_id = %self.config.room_id, "Countdown started");
+            RoomCommand::Disconnect { player_id } => self.handle_disconnect(player_id),
+            RoomCommand::Reconnect { player_id } => self.handle_reconnect(player_id),
+            RoomCommand::Rematch { player_id } => self.handle_rematch(player_id),
+            RoomCommand::Chat { player_id, content } => self.handle_chat(player_id, content),
+            RoomCommand::RequestRoomState { reply } => {
+                let dto = self.state.room_state_dto(self.config.room_id);
+                let _ = reply.send(dto);
             }
             RoomCommand::Shutdown => {}
         }
     }
 
     fn handle_join(&mut self, player_id: Uuid, username: String) {
+        if self.state.get_player_mut(player_id).is_some() {
+            self.handle_reconnect(player_id);
+            return;
+        }
         if self.state.players.len() >= self.config.max_players {
             warn!(player_id = %player_id, "Room full, rejecting join");
             return;
         }
 
-        let used: Vec<u8> = self.state.players.iter().map(|p| p.color_slot).collect();
-        let color_slot = (0..4u8).find(|slot| !used.contains(slot)).unwrap_or(0);
-        let team = match self.config.mode {
-            GameMode::Classic => None,
-            GameMode::Ctf => Some(color_slot % 2),
-        };
+        self.seat_player(player_id, username, Controller::Human);
+        self.had_humans = true;
+    }
 
-        let player = Player::new(player_id, username.clone(), color_slot, team, Vec2::ZERO);
+    fn handle_add_bot(&mut self, player_id: Uuid, username: String) {
+        if self.state.get_player_mut(player_id).is_some() {
+            return;
+        }
+        if self.state.players.len() >= self.config.max_players {
+            return;
+        }
+        self.seat_player(player_id, username, Controller::Bot);
+    }
+
+    fn seat_player(&mut self, player_id: Uuid, username: String, controller: Controller) {
+        let team = if self.config.mode == GameMode::Ctf {
+            let red = self
+                .state
+                .players
+                .iter()
+                .filter(|p| p.team == Some(0))
+                .count();
+            let blue = self
+                .state
+                .players
+                .iter()
+                .filter(|p| p.team == Some(1))
+                .count();
+            Some(if red <= blue { 0 } else { 1 })
+        } else {
+            None
+        };
+        let color_slot = (self.state.players.len() % 4) as u8;
+
+        let mut player = Player::new(player_id, username.clone(), color_slot, team, Vec2::ZERO);
+        player.controller = controller;
         self.state.add_player(player);
+
+        self.broadcast(ServerMessage::PlayerJoined {
+            player_id,
+            username: username.clone(),
+        });
 
         info!(
             room_id = %self.config.room_id,
             player_id = %player_id,
             username = %username,
             color_slot,
+            team = ?team,
             player_count = self.state.players.len(),
-            "Player joined room"
+            "Player seated"
         );
 
         if self.state.players.len() >= self.config.max_players {
@@ -152,17 +217,31 @@ impl RoomActor {
     }
 
     fn handle_disconnect(&mut self, player_id: Uuid) {
-        if let Some(player) = self.state.get_player_mut(player_id) {
-            player.status = PlayerStatus::Disconnected;
+        let found = if let Some(player) = self.state.get_player_mut(player_id) {
+            // A dead player keeps their respawn state; a living tank stays in
+            // the arena and becomes bot-controlled if the grace timer expires.
+            if player.is_alive() {
+                player.status = PlayerStatus::Disconnected;
+            }
+            player.held = false;
+            player.velocity = Vec2::ZERO;
+            true
+        } else {
+            false
+        };
+        if !found {
+            return;
         }
 
         let reconnect_ticks =
             (self.app_config.reconnect_window_secs * self.app_config.tick_rate_hz) as u32;
-
+        self.disconnect_timers
+            .retain(|timer| timer.player_id != player_id);
         self.disconnect_timers.push(DisconnectTimer {
             player_id,
             ticks_remaining: reconnect_ticks,
         });
+        self.broadcast(ServerMessage::PlayerLeft { player_id });
 
         warn!(
             room_id = %self.config.room_id,
@@ -172,12 +251,16 @@ impl RoomActor {
     }
 
     fn handle_reconnect(&mut self, player_id: Uuid) {
-        self.disconnect_timers.retain(|t| t.player_id != player_id);
+        self.disconnect_timers
+            .retain(|timer| timer.player_id != player_id);
 
         if let Some(player) = self.state.get_player_mut(player_id) {
+            player.controller = Controller::Human;
             if player.is_disconnected() {
                 player.status = PlayerStatus::Alive;
             }
+            self.had_humans = true;
+            self.broadcast(ServerMessage::PlayerReconnect { player_id });
             info!(
                 room_id = %self.config.room_id,
                 player_id = %player_id,
@@ -186,11 +269,69 @@ impl RoomActor {
         }
     }
 
-    fn tick(&mut self) {
+    fn handle_rematch(&mut self, player_id: Uuid) {
+        if !matches!(
+            self.state.phase,
+            crate::game::phase::GamePhase::MatchOver { .. }
+        ) {
+            return;
+        }
+        self.rematch_votes.insert(player_id);
+
+        let humans: Vec<Uuid> = self
+            .state
+            .players
+            .iter()
+            .filter(|p| p.is_human())
+            .map(|p| p.id)
+            .collect();
+        if humans.is_empty() {
+            return;
+        }
+        if humans.iter().all(|id| self.rematch_votes.contains(id)) {
+            self.rematch_votes.clear();
+            self.state.reset_match();
+            info!(room_id = %self.config.room_id, "Rematch started");
+        }
+    }
+
+    fn handle_chat(&mut self, player_id: Uuid, content: String) {
+        let content: String = content.chars().take(200).collect();
+        let username = self
+            .state
+            .players
+            .iter()
+            .find(|p| p.id == player_id)
+            .map(|p| p.username.clone())
+            .unwrap_or_else(|| player_id.to_string());
+        self.broadcast(ServerMessage::ChatMessage {
+            player_id,
+            username,
+            content,
+        });
+    }
+
+    fn tick(&mut self) -> bool {
+        let started = std::time::Instant::now();
         self.tick_bots();
         self.state.step();
         self.tick_disconnect_timers();
+        self.broadcast_phase_transition();
         self.broadcast_snapshot();
+
+        // Per-room metrics. `debug` keeps the 30 Hz stream quiet by default but
+        // stays available under `RUST_LOG=minitank=debug`.
+        tracing::debug!(
+            room_id = %self.config.room_id,
+            tick = self.state.tick,
+            players = self.state.players.len(),
+            humans = self.state.players.iter().filter(|p| p.is_human()).count(),
+            tick_micros = started.elapsed().as_micros(),
+            state_hash = self.state.state_hash(),
+            "room_tick"
+        );
+
+        self.should_cleanup()
     }
 
     fn tick_bots(&mut self) {
@@ -231,27 +372,103 @@ impl RoomActor {
 
         for player_id in expired {
             if let Some(player) = self.state.get_player_mut(player_id) {
-                if player.is_disconnected() {
-                    player.status = PlayerStatus::Bot;
-                    warn!(
-                        room_id = %self.config.room_id,
-                        player_id = %player_id,
-                        "Grace timer expired - player replaced with bot"
-                    );
-                }
+                player.controller = Controller::Bot;
+                warn!(
+                    room_id = %self.config.room_id,
+                    player_id = %player_id,
+                    "Grace timer expired - player replaced with bot"
+                );
             }
         }
     }
 
-    fn broadcast_snapshot(&self) {
-        match serde_json::to_string(&self.state) {
+    /// Cleanup when every human is gone. Match-over rooms stay alive so the
+    /// remaining humans can vote for a rematch.
+    fn should_cleanup(&self) -> bool {
+        if !self.had_humans {
+            return false;
+        }
+        if self.state.players.is_empty() {
+            return true;
+        }
+        if self.disconnect_timers.is_empty() {
+            // Reconnect grace windows are over: close once no human is left.
+            !self.state.players.iter().any(|p| p.is_human())
+        } else {
+            // Keep the room alive for the reconnect window.
+            false
+        }
+    }
+
+    /// Emit `round_over` / `match_over` exactly once when the phase changes.
+    fn broadcast_phase_transition(&mut self) {
+        let current = self.state.phase.clone();
+        if current == self.last_phase {
+            return;
+        }
+        match &current {
+            crate::game::phase::GamePhase::RoundOver { winner, .. } => {
+                self.broadcast(ServerMessage::RoundOver { winner: *winner });
+            }
+            crate::game::phase::GamePhase::MatchOver { winner } => {
+                self.broadcast(ServerMessage::MatchOver { winner: *winner });
+            }
+            _ => {}
+        }
+        self.last_phase = current;
+    }
+
+    fn broadcast_snapshot(&mut self) {
+        let events = std::mem::take(&mut self.state.events);
+        let snapshot = self.state.snapshot_dto(events);
+        self.broadcast(ServerMessage::Snapshot {
+            v: PROTOCOL_VERSION,
+            snapshot,
+        });
+    }
+
+    fn broadcast(&self, message: ServerMessage) {
+        match serde_json::to_string(&message) {
             Ok(json) => {
                 let _ = self.broadcast_tx.send(json);
             }
-            Err(e) => {
-                warn!(room_id = %self.config.room_id, error = %e, "Snapshot serialization failed");
+            Err(error) => {
+                warn!(
+                    room_id = %self.config.room_id,
+                    error = %error,
+                    "Message serialization failed"
+                );
             }
         }
+    }
+
+    async fn cleanup(&self) {
+        self.room_manager.remove(self.config.room_id).await;
+
+        let mut queue = crate::matchmaking::queue::MatchmakingQueue::new(self.redis.clone());
+        for player in &self.state.players {
+            let _ = queue.clear_player_room(player.id).await;
+        }
+
+        let mut redis = self.redis.clone();
+        let mut keys = vec![format!("room:{}:players", self.config.room_id)];
+        if let Some(code) = &self.config.invite_code {
+            keys.push(format!("invite:{code}"));
+        }
+
+        if let Err(error) = redis::cmd("DEL")
+            .arg(keys)
+            .query_async::<i64>(&mut redis)
+            .await
+        {
+            warn!(
+                room_id = %self.config.room_id,
+                error = %error,
+                "Room cleanup failed to delete Redis keys"
+            );
+        }
+
+        info!(room_id = %self.config.room_id, "Room removed from registry");
     }
 }
 
@@ -259,15 +476,21 @@ pub fn spawn_room(
     config: RoomConfig,
     app_config: Arc<Config>,
     room_manager: RoomManager,
-) -> (
-    mpsc::Sender<RoomCommand>,
-    tokio::sync::broadcast::Receiver<String>,
-) {
+    redis: ConnectionManager,
+) -> RoomHandle {
     let (cmd_tx, cmd_rx) = mpsc::channel(256);
-    let (broadcast_tx, broadcast_rx) = tokio::sync::broadcast::channel(64);
+    let (broadcast_tx, _broadcast_rx) = broadcast::channel(64);
+    let handle = RoomHandle::new(config.room_id, cmd_tx, broadcast_tx.clone());
 
-    let actor = RoomActor::new(config, app_config, cmd_rx, room_manager, broadcast_tx);
+    let actor = RoomActor::new(
+        config,
+        app_config,
+        cmd_rx,
+        room_manager,
+        redis,
+        broadcast_tx,
+    );
     tokio::spawn(actor.run());
 
-    (cmd_tx, broadcast_rx)
+    handle
 }
