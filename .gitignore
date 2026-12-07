@@ -24,3 +24,10 @@ target
 # Added by cargo
 
 /target
+
+# Local environment / secrets
+.env
+
+# Local reference assets (game data dumps, not source)
+data.win
+_*.txt
