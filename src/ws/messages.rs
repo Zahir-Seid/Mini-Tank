@@ -2,6 +2,12 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::game::phase::RoundWinner;
+use crate::game::snapshot::{RoomStateDto, SnapshotDto};
+
+/// Current wire protocol version.
+pub const PROTOCOL_VERSION: u8 = 2;
+
 /// Every message from client must have version + type
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct InboundEnvelope {
@@ -15,6 +21,8 @@ pub struct InboundEnvelope {
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
+    /// Attach this WebSocket to a room and subscribe to its snapshots.
+    JoinRoom { room_id: Uuid },
     /// Player input. One button for the whole tank.
     Input {
         button: bool,
@@ -28,43 +36,29 @@ pub enum ClientMessage {
     /// Leave matchmaking queue
     MatchmakingLeave,
     /// Create a private room
-    CreatePrivateRoom {
-        mode: String,
-        map_id: u8,
-    },
+    CreatePrivateRoom { mode: String, map_id: u8 },
     /// Join a private room via invite code
-    JoinPrivateRoom {
-        invite_code: String,
-    },
+    JoinPrivateRoom { invite_code: String },
+    /// Vote to restart the match after it ends
+    Rematch,
     /// Chat message within the room
-    ChatMessage {
-        content: String,
-    },
+    ChatMessage { content: String },
     /// Ping for latency measurement
-    Ping {
-        client_time: u64,
-    },
+    Ping { client_time: u64 },
 }
 
 /// Messages the server sends to clients
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {
-    /// Full game state snapshot every tick
-    Snapshot {
-        v: u8,
-        state: serde_json::Value,
-    },
+    /// Static room data, sent exactly once when the client joins.
+    RoomState { v: u8, state: RoomStateDto },
+    /// Dynamic game state, sent every tick.
+    Snapshot { v: u8, snapshot: SnapshotDto },
     /// Matchmaking found a game
-    MatchFound {
-        room_id: Uuid,
-        countdown_secs: u8,
-    },
+    MatchFound { room_id: Uuid, countdown_secs: u8 },
     /// Private room created
-    RoomCreated {
-        room_id: Uuid,
-        invite_code: String,
-    },
+    RoomCreated { room_id: Uuid, invite_code: String },
     /// Another player sent a chat message
     ChatMessage {
         player_id: Uuid,
@@ -72,28 +66,21 @@ pub enum ServerMessage {
         content: String,
     },
     /// Pong response
-    Pong {
-        client_time: u64,
-        server_time: u64,
-    },
+    Pong { client_time: u64, server_time: u64 },
     /// Generic error to client
-    Error {
-        code: u16,
-        message: String,
-    },
+    Error { code: u16, message: String },
     /// Player joined the room
-    PlayerJoined {
-        player_id: Uuid,
-        username: String,
-    },
+    PlayerJoined { player_id: Uuid, username: String },
     /// Player left / disconnected
-    PlayerLeft {
-        player_id: Uuid,
-    },
-    /// Game over
-    GameOver {
-        winner_team: Option<u8>,
-    },
+    PlayerLeft { player_id: Uuid },
+    /// Player reconnected to an existing room
+    PlayerReconnect { player_id: Uuid },
+    /// A round finished
+    RoundOver { winner: RoundWinner },
+    /// The whole match finished
+    MatchOver { winner: RoundWinner },
+    /// Game over (kept for backwards compatibility)
+    GameOver { winner_team: Option<u8> },
 }
 
 impl ServerMessage {

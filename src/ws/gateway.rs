@@ -1,18 +1,22 @@
 use axum::{
-    extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Query, State},
+    extract::{
+        Query, State,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+    },
     response::IntoResponse,
 };
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::AppState;
-use super::messages::{InboundEnvelope, ServerMessage};
-use super::router;
+use crate::matchmaking::queue::MatchmakingQueue;
+use crate::room::handle::RoomHandle;
 
-const PROTOCOL_VERSION: u8 = 2;
+use super::messages::{ClientMessage, InboundEnvelope, PROTOCOL_VERSION, ServerMessage};
+use super::router;
 
 #[derive(Debug, Deserialize)]
 pub struct WsQuery {
@@ -20,14 +24,11 @@ pub struct WsQuery {
     pub token: String,
 }
 
-
-// Replace the stub function with real validation
-fn extract_player_id_from_token(state: &AppState, token: &str) -> Option<uuid::Uuid> {
-    state.jwt.validate(token)
-        .ok()
-        .and_then(|claims| claims.player_id().ok()) // .and_then(|claims: crate::auth::jwt::Claims| claims.player_id().ok())
+fn extract_claims(state: &AppState, token: &str) -> Option<(Uuid, String)> {
+    let claims = state.jwt.validate(token).ok()?;
+    let player_id = claims.player_id().ok()?;
+    Some((player_id, claims.username))
 }
-
 
 // WebSocket upgrade handler — registered in main.rs
 pub async fn ws_handler(
@@ -35,23 +36,40 @@ pub async fn ws_handler(
     Query(query): Query<WsQuery>,
     State(state): State<AppState>,
 ) -> impl IntoResponse {
-    let player_id = extract_player_id_from_token(&state, &query.token);
-
-    match player_id {
-        Some(id) => ws.on_upgrade(move |socket| handle_socket(socket, state, id)),
+    match extract_claims(&state, &query.token) {
+        Some((player_id, username)) => {
+            ws.on_upgrade(move |socket| handle_socket(socket, state, player_id, username))
+        }
         None => (axum::http::StatusCode::UNAUTHORIZED, "Invalid token").into_response(),
     }
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState, player_id: Uuid) {
+async fn handle_socket(socket: WebSocket, state: AppState, player_id: Uuid, username: String) {
     let (mut sender, mut receiver) = socket.split();
 
-    // Each connection tracks which room it's in
+    // Local outbound channel so matchmaking results and other server pushes
+    // reach this connection (defect 4).
+    let (out_tx, mut out_rx) = mpsc::channel::<String>(64);
+    state.connections.register(player_id, out_tx).await;
+
+    // Each connection tracks which room it's in.
     let mut current_room_id: Option<Uuid> = None;
-    // Snapshot broadcast subscription — set when player joins a room
+    // Snapshot broadcast subscription — set when the client joins a room.
     let mut snapshot_rx: Option<broadcast::Receiver<String>> = None;
 
     info!(player_id = %player_id, "WebSocket connection established");
+
+    // Defect 8: if this player already belongs to a room, re-attach them.
+    if let Ok(Some(room_id)) = MatchmakingQueue::new(state.redis.clone())
+        .get_player_room(player_id)
+        .await
+        && let Ok(handle) = state.room_manager.get(room_id).await
+        && attach_room(&mut sender, &handle, &mut current_room_id, &mut snapshot_rx).await
+    {
+        // The room broadcasts `player_reconnect` to everyone, including us.
+        let _ = handle.reconnect(player_id).await;
+        info!(player_id = %player_id, room_id = %room_id, "Reconnected to room");
+    }
 
     loop {
         tokio::select! {
@@ -63,6 +81,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, player_id: Uuid) {
                             &text,
                             &state,
                             player_id,
+                            &username,
                             &mut current_room_id,
                             &mut snapshot_rx,
                             &mut sender,
@@ -79,6 +98,14 @@ async fn handle_socket(socket: WebSocket, state: AppState, player_id: Uuid) {
                         break;
                     }
                     _ => {} // ping/pong/binary ignored
+                }
+            }
+
+            // Registry push: matchmaking results, server notices
+            pushed = out_rx.recv() => {
+                let Some(json) = pushed else { break };
+                if sender.send(Message::Text(json.into())).await.is_err() {
+                    break;
                 }
             }
 
@@ -111,20 +138,49 @@ async fn handle_socket(socket: WebSocket, state: AppState, player_id: Uuid) {
         }
     }
 
+    state.connections.unregister(player_id).await;
     info!(player_id = %player_id, "WebSocket handler exited");
+}
+
+/// Subscribe to a room and send its static `room_state` once.
+async fn attach_room(
+    sender: &mut futures::stream::SplitSink<WebSocket, Message>,
+    handle: &RoomHandle,
+    current_room_id: &mut Option<Uuid>,
+    snapshot_rx: &mut Option<broadcast::Receiver<String>>,
+) -> bool {
+    *current_room_id = Some(handle.room_id);
+    *snapshot_rx = Some(handle.subscribe());
+
+    match handle.room_state().await {
+        Ok(state_dto) => {
+            let json = ServerMessage::RoomState {
+                v: PROTOCOL_VERSION,
+                state: state_dto,
+            }
+            .to_json();
+            sender.send(Message::Text(json.into())).await.is_ok()
+        }
+        Err(_) => {
+            let err = ServerMessage::error(404, "Room not found").to_json();
+            let _ = sender.send(Message::Text(err.into())).await;
+            false
+        }
+    }
 }
 
 async fn handle_inbound(
     text: &str,
     state: &AppState,
     player_id: Uuid,
+    username: &str,
     current_room_id: &mut Option<Uuid>,
-    _snapshot_rx: &mut Option<broadcast::Receiver<String>>,
+    snapshot_rx: &mut Option<broadcast::Receiver<String>>,
     sender: &mut futures::stream::SplitSink<WebSocket, Message>,
 ) {
     // Parse envelope
     let envelope: InboundEnvelope = match serde_json::from_str(text) {
-        Ok(e) => e,
+        Ok(envelope) => envelope,
         Err(_) => {
             let err = ServerMessage::error(400, "Invalid message format").to_json();
             let _ = sender.send(Message::Text(err.into())).await;
@@ -139,17 +195,68 @@ async fn handle_inbound(
         return;
     }
 
+    // Attaching to a room needs the snapshot subscription, so it is handled
+    // here rather than in the stateless router.
+    match &envelope.payload {
+        ClientMessage::JoinRoom { room_id } => {
+            let room_id = *room_id;
+            let handle = match state.room_manager.get(room_id).await {
+                Ok(handle) => handle,
+                Err(_) => {
+                    let err = ServerMessage::error(404, "Room not found").to_json();
+                    let _ = sender.send(Message::Text(err.into())).await;
+                    return;
+                }
+            };
+            if let Err(error) = handle.join(player_id, username.to_string()).await {
+                warn!(player_id = %player_id, error = %error, "Join room failed");
+            }
+            attach_room(sender, &handle, current_room_id, snapshot_rx).await;
+            return;
+        }
+        ClientMessage::JoinPrivateRoom { invite_code } => {
+            match crate::matchmaking::service::join_private_room(
+                state,
+                player_id,
+                username,
+                invite_code,
+            )
+            .await
+            {
+                Ok(room_id) => {
+                    if let Ok(handle) = state.room_manager.get(room_id).await {
+                        attach_room(sender, &handle, current_room_id, snapshot_rx).await;
+                    }
+                }
+                Err(error) => {
+                    let err = ServerMessage::error(404, error.to_string()).to_json();
+                    let _ = sender.send(Message::Text(err.into())).await;
+                }
+            }
+            return;
+        }
+        _ => {}
+    }
+
     // Route message
-    if let Some(response) = router::route(state, player_id, *current_room_id, envelope.payload).await {
+    if let Some(response) = router::route(
+        state,
+        player_id,
+        username,
+        *current_room_id,
+        envelope.payload,
+    )
+    .await
+    {
         let json = response.to_json();
         let _ = sender.send(Message::Text(json.into())).await;
     }
 }
 
 async fn handle_disconnect(state: &AppState, player_id: Uuid, room_id: Option<Uuid>) {
-    if let Some(room_id) = room_id {
-        if let Ok(handle) = state.room_manager.get(room_id).await {
-            let _ = handle.player_disconnect(player_id).await;
-        }
+    if let Some(room_id) = room_id
+        && let Ok(handle) = state.room_manager.get(room_id).await
+    {
+        let _ = handle.disconnect(player_id).await;
     }
 }

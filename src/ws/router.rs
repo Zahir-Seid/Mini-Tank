@@ -3,14 +3,19 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::room::commands::PlayerInput;
+
 use super::messages::{ClientMessage, ServerMessage};
 
-/// Routes a parsed client message to the appropriate action
-/// Returns an optional ServerMessage to send back immediately
+/// Routes a parsed client message to the appropriate action.
+/// Returns an optional `ServerMessage` to send back immediately.
+///
+/// `JoinRoom` and `JoinPrivateRoom` are handled by the gateway because they
+/// must also install the snapshot subscription and update the connection's
+/// current room.
 pub async fn route(
     state: &AppState,
     player_id: Uuid,
+    username: &str,
     room_id: Option<Uuid>,
     msg: ClientMessage,
 ) -> Option<ServerMessage> {
@@ -20,58 +25,92 @@ pub async fn route(
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis() as u64;
-            Some(ServerMessage::Pong { client_time, server_time })
+            Some(ServerMessage::Pong {
+                client_time,
+                server_time,
+            })
         }
 
-        ClientMessage::Input {
-            button,
-            press_seq,
-        } => {
+        ClientMessage::Input { button, press_seq } => {
             let Some(room_id) = room_id else {
                 return Some(ServerMessage::error(400, "Not in a room"));
             };
 
             let handle = match state.room_manager.get(room_id).await {
-                Ok(h) => h,
+                Ok(handle) => handle,
                 Err(_) => {
                     warn!(player_id = %player_id, "Input received but room not found");
                     return Some(ServerMessage::error(404, "Room not found"));
                 }
             };
 
-            let input = PlayerInput {
-                player_id,
-                button,
-                press_seq,
-            };
-
-            if let Err(e) = handle.player_input(input).await {
-                warn!(error = %e, "Failed to send input to room");
+            if let Err(error) = handle.input(player_id, button, press_seq).await {
+                warn!(error = %error, "Failed to send input to room");
             }
 
-            None // snapshot is broadcast by room actor, no immediate reply needed
+            None // snapshot is broadcast by the room actor
         }
 
         ClientMessage::ChatMessage { content } => {
-            // Truncate to prevent abuse
-            let content = content.chars().take(200).collect::<String>();
-
-            // In a full implementation we'd look up username from state
-            // For now broadcast is handled at the room level
-            // This is a placeholder — chat routing will be expanded in matchmaking module
-            warn!(player_id = %player_id, "Chat routing not yet implemented");
-            let _ = content;
+            let Some(room_id) = room_id else {
+                return Some(ServerMessage::error(400, "Not in a room"));
+            };
+            let handle = match state.room_manager.get(room_id).await {
+                Ok(handle) => handle,
+                Err(_) => return Some(ServerMessage::error(404, "Room not found")),
+            };
+            let content: String = content.chars().take(200).collect();
+            if let Err(error) = handle.chat(player_id, content).await {
+                warn!(error = %error, "Failed to send chat to room");
+            }
             None
         }
 
-        // Matchmaking and room creation are handled by the matchmaking module
-        // These are acknowledged here but delegated
-        ClientMessage::MatchmakingJoin { .. }
-        | ClientMessage::MatchmakingLeave
-        | ClientMessage::CreatePrivateRoom { .. }
-        | ClientMessage::JoinPrivateRoom { .. } => {
-            // Will be wired up when matchmaking module is built
-            Some(ServerMessage::error(501, "Not yet implemented"))
+        ClientMessage::Rematch => {
+            let Some(room_id) = room_id else {
+                return Some(ServerMessage::error(400, "Not in a room"));
+            };
+            let handle = match state.room_manager.get(room_id).await {
+                Ok(handle) => handle,
+                Err(_) => return Some(ServerMessage::error(404, "Room not found")),
+            };
+            if let Err(error) = handle.rematch(player_id).await {
+                warn!(error = %error, "Failed to send rematch vote");
+            }
+            None
+        }
+
+        ClientMessage::MatchmakingJoin { mode } => {
+            match crate::matchmaking::service::join_queue(state, player_id, username, &mode).await {
+                Ok(_) => None, // match_found is pushed through the registry
+                Err(error) => Some(ServerMessage::error(400, error.to_string())),
+            }
+        }
+
+        ClientMessage::MatchmakingLeave => {
+            match crate::matchmaking::service::leave_all_queues(state, player_id).await {
+                Ok(()) => None,
+                Err(error) => Some(ServerMessage::error(500, error.to_string())),
+            }
+        }
+
+        ClientMessage::CreatePrivateRoom { mode, map_id } => {
+            match crate::matchmaking::service::create_private_room(
+                state, player_id, username, &mode, map_id,
+            )
+            .await
+            {
+                Ok((room_id, invite_code)) => Some(ServerMessage::RoomCreated {
+                    room_id,
+                    invite_code,
+                }),
+                Err(error) => Some(ServerMessage::error(400, error.to_string())),
+            }
+        }
+
+        // Handled by the gateway (needs the snapshot subscription).
+        ClientMessage::JoinRoom { .. } | ClientMessage::JoinPrivateRoom { .. } => {
+            Some(ServerMessage::error(400, "Join via gateway only"))
         }
     }
 }
