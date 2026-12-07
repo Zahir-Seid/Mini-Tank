@@ -8,5 +8,6 @@ pub mod player;
 pub mod powerup;
 pub mod projectile;
 pub mod rng;
+pub mod snapshot;
 pub mod state;
 pub mod tuning;
