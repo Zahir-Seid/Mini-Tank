@@ -1,5 +1,6 @@
 # ---- Build stage ----
-FROM rust:1.82-slim AS builder
+# Edition 2024 + let-chains need a recent stable toolchain.
+FROM rust:slim AS builder
 
 WORKDIR /app
 

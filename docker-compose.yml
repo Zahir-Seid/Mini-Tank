@@ -29,7 +29,12 @@ services:
       JWT_EXPIRY_HOURS: 24
       REDIS_URL: redis://redis:6379
       TICK_RATE_HZ: 30
-      MAX_PLAYERS_PER_ROOM: 6
+      COUNTDOWN_SECS: 5
+      MAX_PLAYERS_CLASSIC_2: 2
+      MAX_PLAYERS_CLASSIC_3: 3
+      MAX_PLAYERS_CLASSIC_4: 4
+      MAX_PLAYERS_CTF_2V2: 4
+      MAX_PLAYERS_CTF_3V3: 6
       RECONNECT_WINDOW_SECS: 5
       MATCHMAKING_TIMEOUT_SECS: 30
     depends_on:
@@ -39,14 +44,3 @@ services:
 
 volumes:
   redis_data:
-```
-
----
-
-**`.dockerignore`** — keep the image lean:
-```
-target/
-.git/
-.env
-*.md
-.dockerignore
