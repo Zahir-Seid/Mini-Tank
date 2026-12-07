@@ -2,8 +2,8 @@ pub mod handlers;
 pub mod jwt;
 pub mod middleware;
 
-use axum::{routing::post, Router};
 use crate::AppState;
+use axum::{Router, routing::post};
 
 pub fn routes(state: AppState) -> Router<AppState> {
     Router::new()

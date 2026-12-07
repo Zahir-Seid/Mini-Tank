@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use anyhow::Result;
 use axum::Router;
 use std::sync::Arc;
@@ -17,10 +16,10 @@ mod matchmaking;
 mod room;
 mod ws;
 
+use auth::jwt::JwtService;
 use config::Config;
 use room::manager::RoomManager;
 use ws::gateway::ws_handler;
-use auth::jwt::JwtService;
 
 // ------------------------------------------------------------
 // App State — shared across all handlers via Arc
@@ -31,6 +30,8 @@ pub struct AppState {
     pub redis: redis::aio::ConnectionManager,
     pub room_manager: RoomManager,
     pub jwt: Arc<JwtService>,
+    /// player_id -> outbound WS channel (single-instance push path).
+    pub connections: ws::registry::ConnectionRegistry,
 }
 
 // ------------------------------------------------------------
@@ -49,6 +50,7 @@ pub struct AppState {
         matchmaking::handler::join_queue,
         matchmaking::handler::leave_queue,
         matchmaking::handler::create_private_room,
+        matchmaking::handler::join_private_room,
     ),
     components(
         schemas(
@@ -62,6 +64,12 @@ pub struct AppState {
             matchmaking::handler::LeaveQueueResponse,
             matchmaking::handler::CreatePrivateRoomRequest,
             matchmaking::handler::CreatePrivateRoomResponse,
+            matchmaking::handler::JoinPrivateRoomRequest,
+            matchmaking::handler::JoinPrivateRoomResponse,
+            crate::game::snapshot::RoomStateDto,
+            crate::game::snapshot::SnapshotDto,
+            crate::ws::messages::ClientMessage,
+            crate::ws::messages::ServerMessage,
         )
     ),
     tags(
@@ -90,8 +98,7 @@ fn build_router(state: AppState) -> Router {
         ));
 
     Router::new()
-        .merge(SwaggerUi::new("/swagger-ui")
-            .url("/api-docs/openapi.json", ApiDoc::openapi()))
+        .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
         // Public routes
         .nest("/auth", auth::routes(state.clone()))
         .route("/ws", axum::routing::get(ws_handler))
@@ -120,7 +127,7 @@ async fn main() -> Result<()> {
 
     info!("Starting MiniTank Arena...");
     info!("Tick rate: {}Hz", config.tick_rate_hz);
-    info!("Max players per room: {}", config.max_players_per_room);
+    info!("Matchmaking timeout: {}s", config.matchmaking_timeout_secs);
 
     // Connect to Redis
     let redis_client = redis::Client::open(config.redis_url.clone())?;
@@ -133,7 +140,11 @@ async fn main() -> Result<()> {
         redis,
         room_manager: RoomManager::new(),
         jwt: Arc::new(JwtService::new(&config)),
+        connections: ws::registry::ConnectionRegistry::new(),
     };
+
+    // Background filler: start matches with bots when players wait too long.
+    matchmaking::service::spawn_timeout_task(state.clone());
 
     // Build router
     let app = build_router(state);

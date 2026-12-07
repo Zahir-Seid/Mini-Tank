@@ -1,4 +1,4 @@
-use axum::{extract::State, Json};
+use axum::{Json, extract::State};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -33,6 +33,24 @@ pub struct AuthResponse {
 // Handlers
 // -------------------------------------------------------
 
+/// Phase-1 identity: stable per username until Postgres lands.
+///
+/// A real deployment must look up the player row by username and reuse its
+/// UUID. Until then, both register and login derive the same UUID from the
+/// username so a player keeps their id across sessions.
+fn dev_player_id(username: &str) -> Uuid {
+    fn fnv1a(mut hash: u64, bytes: &[u8]) -> u64 {
+        for byte in bytes {
+            hash ^= *byte as u64;
+            hash = hash.wrapping_mul(0x1000_0000_01b3);
+        }
+        hash
+    }
+    let low = fnv1a(0xcbf2_9ce4_8422_2325, username.as_bytes());
+    let high = fnv1a(0x8422_2325_cbf2_9ce4, username.as_bytes());
+    Uuid::from_u128(((high as u128) << 64) | low as u128)
+}
+
 /// Register a new player (dev mode — no DB yet, returns JWT directly)
 #[utoipa::path(
     post,
@@ -54,7 +72,7 @@ pub async fn register(
         return Err(AppError::InvalidCredentials);
     }
 
-    let player_id = Uuid::new_v4();
+    let player_id = dev_player_id(&body.username);
     let token = state.jwt.generate(player_id, &body.username)?;
 
     Ok(Json(AuthResponse {
@@ -85,7 +103,7 @@ pub async fn login(
         return Err(AppError::InvalidCredentials);
     }
 
-    let player_id = Uuid::new_v4();
+    let player_id = dev_player_id(&body.username);
     let token = state.jwt.generate(player_id, &body.username)?;
 
     Ok(Json(AuthResponse {
