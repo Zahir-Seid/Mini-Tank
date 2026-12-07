@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::math::{forward, wrap_deg, Vec2};
+use super::math::{Vec2, forward, wrap_deg};
 use super::tuning::Tuning;
 
 /// Screen-space point. Kept as an alias so existing imports keep working.
@@ -15,15 +15,27 @@ pub struct Input {
     pub press_seq: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PlayerStatus {
     Alive,
     /// `respawn_ticks = None` means no respawn (Classic),
     /// `Some(n)` counts down to a CTF respawn.
-    Dead { respawn_ticks: Option<u32> },
+    Dead {
+        respawn_ticks: Option<u32>,
+    },
+    /// The human connection is gone. The tank stays in play during the
+    /// reconnect grace window and can be taken over by a bot afterwards.
     Disconnected,
-    /// Alive and controlled by the bot brain.
+}
+
+/// Who drives a tank. This is deliberately separate from `PlayerStatus`:
+/// a bot can be dead and waiting to respawn in CTF, and a disconnected
+/// human's tank can still be alive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Controller {
+    Human,
     Bot,
 }
 
@@ -37,6 +49,7 @@ pub struct Player {
     /// `Some(0|1)` in CTF, `None` in Classic.
     pub team: Option<u8>,
     pub status: PlayerStatus,
+    pub controller: Controller,
     pub position: Position,
     /// Degrees, 0 = facing down, positive = clockwise on screen.
     pub rotation_deg: f32,
@@ -65,13 +78,14 @@ impl Player {
         team: Option<u8>,
         position: Position,
     ) -> Self {
-        let spin_dir = if color_slot % 2 == 0 { 1 } else { -1 };
+        let spin_dir = if color_slot.is_multiple_of(2) { 1 } else { -1 };
         Self {
             id,
             username,
             color_slot,
             team,
             status: PlayerStatus::Alive,
+            controller: Controller::Human,
             position,
             rotation_deg: 0.0,
             velocity: Vec2::ZERO,
@@ -89,11 +103,15 @@ impl Player {
     }
 
     pub fn is_alive(&self) -> bool {
-        matches!(self.status, PlayerStatus::Alive | PlayerStatus::Bot)
+        !self.is_dead()
     }
 
     pub fn is_bot(&self) -> bool {
-        matches!(self.status, PlayerStatus::Bot)
+        matches!(self.controller, Controller::Bot)
+    }
+
+    pub fn is_human(&self) -> bool {
+        matches!(self.controller, Controller::Human)
     }
 
     pub fn is_dead(&self) -> bool {
@@ -178,5 +196,54 @@ impl Player {
         } else {
             tuning.fire_cooldown
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_player() -> Player {
+        Player::new(
+            Uuid::from_u128(1),
+            "tester".to_string(),
+            0,
+            None,
+            Vec2::ZERO,
+        )
+    }
+
+    #[test]
+    fn disconnected_tank_is_alive_and_controller_is_independent() {
+        let mut player = test_player();
+        player.status = PlayerStatus::Disconnected;
+
+        assert!(player.is_alive());
+        assert!(player.is_disconnected());
+        assert!(player.is_human());
+
+        player.controller = Controller::Bot;
+        assert!(player.is_bot());
+
+        player.kill(None);
+        assert!(player.is_dead());
+        assert!(!player.is_alive());
+        assert!(
+            player.is_bot(),
+            "killing a bot must not change its controller"
+        );
+    }
+
+    #[test]
+    fn respawn_restores_life_but_keeps_controller() {
+        let mut player = test_player();
+        player.controller = Controller::Bot;
+        player.kill(Some(10));
+
+        player.respawn(Vec2::new(5.0, 5.0), 3);
+
+        assert!(player.is_alive());
+        assert!(player.is_bot());
+        assert_eq!(player.shield_ticks, 3);
     }
 }

@@ -14,12 +14,25 @@ pub enum PowerUpKind {
 }
 
 impl PowerUpKind {
+    const ALL: [PowerUpKind; 3] = [
+        PowerUpKind::Shield,
+        PowerUpKind::RapidFire,
+        PowerUpKind::MultiShot,
+    ];
+
     pub fn duration_ticks(self, tuning: &Tuning) -> u32 {
         match self {
             PowerUpKind::Shield => tuning.shield_max_ticks,
             PowerUpKind::RapidFire => tuning.rapid_ticks,
             PowerUpKind::MultiShot => tuning.multi_ticks,
         }
+    }
+
+    /// Pick a kind using the simulation PRNG. This is the only source of
+    /// power-up randomness, so replays stay deterministic.
+    pub fn random(rng: &mut SplitMix64) -> Self {
+        let index = rng.range_u32(0, (Self::ALL.len() - 1) as u32);
+        Self::ALL[index as usize]
     }
 }
 
@@ -53,11 +66,14 @@ impl PowerUp {
         );
     }
 
-    pub fn tick(&mut self) {
+    /// Tick a respawning spot. When it becomes active again, its kind is
+    /// rerolled from the seeded PRNG.
+    pub fn tick(&mut self, rng: &mut SplitMix64) {
         if !self.active && self.respawn_ticks > 0 {
             self.respawn_ticks -= 1;
             if self.respawn_ticks == 0 {
                 self.active = true;
+                self.kind = PowerUpKind::random(rng);
             }
         }
     }

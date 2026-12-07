@@ -8,7 +8,9 @@ use super::math::Vec2;
 #[serde(rename_all = "snake_case")]
 pub enum FlagStatus {
     AtBase,
-    Carried { by_player: Uuid },
+    Carried {
+        by_player: Uuid,
+    },
     /// Dropped on death. Auto-returns when `return_ticks` reaches 0.
     Dropped {
         position: Vec2,
@@ -37,13 +39,6 @@ impl Flag {
         matches!(self.status, FlagStatus::AtBase)
     }
 
-    pub fn carrier(&self) -> Option<Uuid> {
-        match &self.status {
-            FlagStatus::Carried { by_player } => Some(*by_player),
-            _ => None,
-        }
-    }
-
     pub fn pick_up(&mut self, player_id: Uuid) {
         self.status = FlagStatus::Carried {
             by_player: player_id,
@@ -63,15 +58,14 @@ impl Flag {
 
     /// Tick a dropped flag's auto-return timer. Returns true when it returned.
     pub fn tick_dropped(&mut self) -> bool {
-        let should_return =
-            if let FlagStatus::Dropped { return_ticks, .. } = &mut self.status {
-                if *return_ticks > 0 {
-                    *return_ticks -= 1;
-                }
-                *return_ticks == 0
-            } else {
-                false
-            };
+        let should_return = if let FlagStatus::Dropped { return_ticks, .. } = &mut self.status {
+            if *return_ticks > 0 {
+                *return_ticks -= 1;
+            }
+            *return_ticks == 0
+        } else {
+            false
+        };
         if should_return {
             self.status = FlagStatus::AtBase;
         }

@@ -42,12 +42,8 @@ pub fn circle_circle(a: Vec2, ra: f32, b: Vec2, rb: f32) -> Option<Contact> {
 /// Circle vs axis-aligned box. Normal points from the box toward the circle.
 pub fn circle_aabb(center: Vec2, radius: f32, box_center: Vec2, half: Vec2) -> Option<Contact> {
     let closest = Vec2::new(
-        center
-            .x
-            .clamp(box_center.x - half.x, box_center.x + half.x),
-        center
-            .y
-            .clamp(box_center.y - half.y, box_center.y + half.y),
+        center.x.clamp(box_center.x - half.x, box_center.x + half.x),
+        center.y.clamp(box_center.y - half.y, box_center.y + half.y),
     );
     let delta = center - closest;
     let dist_sq = delta.length_sq();
@@ -119,10 +115,7 @@ pub fn segment_aabb(a: Vec2, b: Vec2, center: Vec2, half: Vec2) -> Option<f32> {
     let mut t_min: f32 = 0.0;
     let mut t_max: f32 = 1.0;
 
-    for (origin, dir, lo, hi) in [
-        (a.x, d.x, min.x, max.x),
-        (a.y, d.y, min.y, max.y),
-    ] {
+    for (origin, dir, lo, hi) in [(a.x, d.x, min.x, max.x), (a.y, d.y, min.y, max.y)] {
         if dir.abs() < f32::EPSILON {
             if origin < lo || origin > hi {
                 return None;
@@ -196,19 +189,23 @@ mod tests {
 
     #[test]
     fn segment_misses() {
-        assert!(segment_aabb(
-            Vec2::new(-10.0, 10.0),
-            Vec2::new(10.0, 10.0),
-            Vec2::new(0.0, 0.0),
-            Vec2::new(2.0, 2.0)
-        )
-        .is_none());
-        assert!(segment_circle(
-            Vec2::new(-10.0, 10.0),
-            Vec2::new(10.0, 10.0),
-            Vec2::new(0.0, 0.0),
-            2.0
-        )
-        .is_none());
+        assert!(
+            segment_aabb(
+                Vec2::new(-10.0, 10.0),
+                Vec2::new(10.0, 10.0),
+                Vec2::new(0.0, 0.0),
+                Vec2::new(2.0, 2.0)
+            )
+            .is_none()
+        );
+        assert!(
+            segment_circle(
+                Vec2::new(-10.0, 10.0),
+                Vec2::new(10.0, 10.0),
+                Vec2::new(0.0, 0.0),
+                2.0
+            )
+            .is_none()
+        );
     }
 }

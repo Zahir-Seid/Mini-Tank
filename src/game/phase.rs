@@ -16,7 +16,9 @@ pub enum RoundWinner {
 pub enum GamePhase {
     /// Waiting for players to join.
     Waiting,
-    Countdown { ticks_remaining: u32 },
+    Countdown {
+        ticks_remaining: u32,
+    },
     InProgress,
     /// Showing the round result before the next round.
     RoundOver {
@@ -24,7 +26,9 @@ pub enum GamePhase {
         ticks_remaining: u32,
     },
     /// Match finished.
-    MatchOver { winner: RoundWinner },
+    MatchOver {
+        winner: RoundWinner,
+    },
 }
 
 impl GamePhase {

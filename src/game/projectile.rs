@@ -58,3 +58,43 @@ impl Bullet {
         self.age < tuning.bullet_owner_immunity_ticks
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_bullet() -> Bullet {
+        Bullet::new(
+            1,
+            Uuid::from_u128(1),
+            0,
+            Vec2::ZERO,
+            Vec2::new(0.0, 1.0),
+            &Tuning::default(),
+        )
+    }
+
+    #[test]
+    fn owner_immunity_lasts_three_ticks() {
+        let tuning = Tuning::default();
+        let mut bullet = test_bullet();
+
+        for _ in 0..3 {
+            assert!(bullet.is_owner_immune(&tuning));
+            bullet.tick_age();
+        }
+        assert!(!bullet.is_owner_immune(&tuning));
+    }
+
+    #[test]
+    fn bullet_expires_at_lifetime() {
+        let tuning = Tuning::default();
+        let mut bullet = test_bullet();
+
+        for _ in 0..tuning.bullet_lifetime_ticks {
+            assert!(!bullet.is_expired());
+            bullet.tick_age();
+        }
+        assert!(bullet.is_expired());
+    }
+}
