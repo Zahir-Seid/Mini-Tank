@@ -238,9 +238,11 @@ impl RoomActor {
         } else {
             None
         };
-        let color_slot = (self.state.players.len() % 4) as u8;
+        let seat = (0..self.config.max_players as u8)
+            .find(|seat| !self.state.players.iter().any(|p| p.seat == *seat))
+            .unwrap_or((self.state.players.len() % self.config.max_players.max(1)) as u8);
 
-        let mut player = Player::new(player_id, username.clone(), color_slot, team, Vec2::ZERO);
+        let mut player = Player::new(player_id, username.clone(), seat, team, Vec2::ZERO);
         player.controller = controller;
         self.state.add_player(player);
 
@@ -253,7 +255,7 @@ impl RoomActor {
             room_id = %self.config.room_id,
             player_id = %player_id,
             username = %username,
-            color_slot,
+            seat,
             team = ?team,
             player_count = self.state.players.len(),
             "Player seated"

@@ -165,7 +165,11 @@ impl GameState {
     pub fn add_player(&mut self, mut player: Player) {
         player.position = match self.mode {
             GameMode::Classic => self.map.spawn_for_slot(player.color_slot),
-            GameMode::Ctf => self.map.team_spawn(player.team.unwrap_or(0)),
+            GameMode::Ctf => {
+                let team = player.team.unwrap_or(0);
+                let index = self.players.iter().filter(|p| p.team == Some(team)).count();
+                self.map.team_spawn(team, index)
+            }
         };
         self.players.push(player);
     }
@@ -801,7 +805,11 @@ impl GameState {
             }
             if respawn {
                 let team = self.players[pi].team.unwrap_or(0);
-                let position = self.map.team_spawn(team);
+                let index = self.players[..pi]
+                    .iter()
+                    .filter(|p| p.team == Some(team))
+                    .count();
+                let position = self.map.team_spawn(team, index);
                 self.players[pi].respawn(position, tuning.ctf_spawn_shield_ticks);
             }
         }
@@ -2018,7 +2026,7 @@ mod tests {
     fn ctf_respawn_grants_spawn_shield() {
         let mut state = ctf_state(2);
         let team = state.players[0].team.unwrap();
-        let spawn = state.map.team_spawn(team);
+        let spawn = state.map.team_spawn(team, 0);
 
         state.kill_player(0, None);
         for _ in 0..state.tuning.ctf_respawn_ticks {

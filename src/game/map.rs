@@ -125,6 +125,7 @@ pub struct GameMap {
     /// Four color-slot spawns for Classic.
     pub spawns_by_slot: Vec<Vec2>,
     /// Red and Blue team spawns for CTF.
+    /// Team spawn points, 3 per team: `team_spawns[team * 3 + index]`.
     pub team_spawns: Vec<Vec2>,
     /// Red and Blue flag bases for CTF.
     pub flag_bases: Vec<Vec2>,
@@ -161,10 +162,13 @@ impl GameMap {
             .unwrap_or(Vec2::new(self.width * 0.5, self.height * 0.5))
     }
 
-    pub fn team_spawn(&self, team: u8) -> Vec2 {
+    /// Spawn point for the `index`-th player of a team (0-based within team).
+    pub fn team_spawn(&self, team: u8, index: usize) -> Vec2 {
+        let per_team = (self.team_spawns.len() / 2).max(1);
         self.team_spawns
-            .get(team as usize)
+            .get(team as usize * per_team + index)
             .copied()
+            .or_else(|| self.team_spawns.get(team as usize * per_team).copied())
             .unwrap_or(Vec2::new(self.width * 0.5, self.height * 0.5))
     }
 
@@ -172,7 +176,7 @@ impl GameMap {
         self.flag_bases
             .get(team as usize)
             .copied()
-            .unwrap_or_else(|| self.team_spawn(team))
+            .unwrap_or_else(|| self.team_spawn(team, 0))
     }
 
     fn map_open_field() -> GameMap {
@@ -294,7 +298,14 @@ impl GameMap {
                 Vec2::new(1120.0, 160.0),
                 Vec2::new(1120.0, 560.0),
             ],
-            team_spawns: vec![Vec2::new(140.0, 360.0), Vec2::new(1140.0, 360.0)],
+            team_spawns: vec![
+                Vec2::new(140.0, 300.0),
+                Vec2::new(140.0, 360.0),
+                Vec2::new(140.0, 420.0),
+                Vec2::new(1140.0, 300.0),
+                Vec2::new(1140.0, 360.0),
+                Vec2::new(1140.0, 420.0),
+            ],
             flag_bases: vec![Vec2::new(100.0, 360.0), Vec2::new(1180.0, 360.0)],
             powerup_spots: vec![
                 Vec2::new(640.0, 360.0),
@@ -331,7 +342,14 @@ impl GameMap {
                 Vec2::new(1120.0, 160.0),
                 Vec2::new(1120.0, 560.0),
             ],
-            team_spawns: vec![Vec2::new(140.0, 360.0), Vec2::new(1140.0, 360.0)],
+            team_spawns: vec![
+                Vec2::new(140.0, 300.0),
+                Vec2::new(140.0, 360.0),
+                Vec2::new(140.0, 420.0),
+                Vec2::new(1140.0, 300.0),
+                Vec2::new(1140.0, 360.0),
+                Vec2::new(1140.0, 420.0),
+            ],
             flag_bases: vec![Vec2::new(100.0, 360.0), Vec2::new(1180.0, 360.0)],
             powerup_spots: vec![
                 Vec2::new(640.0, 360.0),
@@ -435,6 +453,27 @@ mod tests {
     }
 
     #[test]
+    fn ctf_maps_have_three_spawns_per_team() {
+        for &id in GameMap::all_ids() {
+            let map = GameMap::by_id(id).unwrap();
+            if !map.ctf {
+                continue;
+            }
+            assert!(
+                map.team_spawns.len() >= 6,
+                "map {id} needs >= 3 spawns per team, has {}",
+                map.team_spawns.len()
+            );
+            for team in 0..2u8 {
+                for index in 0..3 {
+                    let point = map.team_spawn(team, index);
+                    assert_point_clear(&map, point, &format!("map {id} team {team} spawn {index}"));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn maps_are_valid_and_symmetric() {
         for &id in GameMap::all_ids() {
             let map = GameMap::by_id(id).unwrap();
@@ -445,8 +484,8 @@ mod tests {
             for (slot, spawn) in map.spawns_by_slot.iter().enumerate() {
                 assert_point_clear(&map, *spawn, &format!("spawn slot {slot}"));
             }
-            for (team, spawn) in map.team_spawns.iter().enumerate() {
-                assert_point_clear(&map, *spawn, &format!("team {team} spawn"));
+            for (i, spawn) in map.team_spawns.iter().enumerate() {
+                assert_point_clear(&map, *spawn, &format!("team spawn {i}"));
             }
             for (team, base) in map.flag_bases.iter().enumerate() {
                 assert_point_clear(&map, *base, &format!("team {team} flag base"));
@@ -459,10 +498,22 @@ mod tests {
             }
 
             if map.ctf {
-                assert_eq!(map.team_spawns.len(), 2);
+                // 3 spawn points per team, indexed by position in team.
+                assert!(
+                    map.team_spawns.len() >= 6,
+                    "map {id} needs >= 3 team spawns per team"
+                );
+                assert_eq!(map.team_spawns.len() % 2, 0);
+                let per_team = map.team_spawns.len() / 2;
+                for index in 0..per_team {
+                    let a = map.team_spawn(0, index);
+                    let b = map.team_spawn(1, index);
+                    assert!(
+                        approx(a.x + b.x, map.width) && approx(a.y, b.y),
+                        "map {id} team spawn {index} is not mirrored: {a:?} vs {b:?}"
+                    );
+                }
                 assert_eq!(map.flag_bases.len(), 2);
-                let [a, b] = [map.team_spawns[0], map.team_spawns[1]];
-                assert!(approx(a.x + b.x, map.width) && approx(a.y, b.y));
                 let [a, b] = [map.flag_bases[0], map.flag_bases[1]];
                 assert!(approx(a.x + b.x, map.width) && approx(a.y, b.y));
                 for spot in &map.powerup_spots {

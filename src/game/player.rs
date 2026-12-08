@@ -44,7 +44,10 @@ pub struct Player {
     /// Player identity (stable across reconnects).
     pub id: Uuid,
     pub username: String,
-    /// 0..=3: Red, Blue, Green, Yellow.
+    /// Unique slot in the room, `0..max_players` (0..=3 Classic, 0..=5 CTF).
+    pub seat: u8,
+    /// Tank color. Classic: equals the seat (0..=3). CTF: the team color
+    /// (0 = Red, 1 = Blue).
     pub color_slot: u8,
     /// `Some(0|1)` in CTF, `None` in Classic.
     pub team: Option<u8>,
@@ -71,17 +74,15 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new(
-        id: Uuid,
-        username: String,
-        color_slot: u8,
-        team: Option<u8>,
-        position: Position,
-    ) -> Self {
+    /// `seat` is the unique room slot. Color is derived: Classic uses the
+    /// seat, CTF uses the team.
+    pub fn new(id: Uuid, username: String, seat: u8, team: Option<u8>, position: Position) -> Self {
+        let color_slot = team.unwrap_or(seat);
         let spin_dir = if color_slot.is_multiple_of(2) { 1 } else { -1 };
         Self {
             id,
             username,
+            seat,
             color_slot,
             team,
             status: PlayerStatus::Alive,
