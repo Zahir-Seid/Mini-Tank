@@ -180,7 +180,10 @@ impl Player {
         self.rotation_deg = 0.0;
         self.velocity = Vec2::ZERO;
         self.held = false;
-        self.status = PlayerStatus::Alive;
+        // Only a reconnect clears `Disconnected`.
+        if !self.is_disconnected() {
+            self.status = PlayerStatus::Alive;
+        }
         self.shield_ticks = shield_ticks;
     }
 
@@ -212,6 +215,43 @@ mod tests {
             None,
             Vec2::ZERO,
         )
+    }
+
+    #[test]
+    fn color_comes_from_seat_in_classic_and_team_in_ctf() {
+        let classic = Player::new(
+            Uuid::from_u128(1),
+            "classic".to_string(),
+            2,
+            None,
+            Vec2::ZERO,
+        );
+        assert_eq!(classic.seat, 2);
+        assert_eq!(classic.color_slot, 2);
+
+        let ctf = Player::new(
+            Uuid::from_u128(2),
+            "ctf".to_string(),
+            3,
+            Some(1),
+            Vec2::ZERO,
+        );
+        assert_eq!(ctf.seat, 3);
+        assert_eq!(ctf.color_slot, 1, "CTF color comes from the team");
+    }
+
+    #[test]
+    fn respawn_never_clears_disconnected() {
+        let mut player = test_player();
+        player.status = PlayerStatus::Disconnected;
+
+        player.respawn(Vec2::new(5.0, 5.0), 3);
+
+        assert!(
+            player.is_disconnected(),
+            "only a reconnect may clear the disconnected state"
+        );
+        assert_eq!(player.shield_ticks, 3);
     }
 
     #[test]

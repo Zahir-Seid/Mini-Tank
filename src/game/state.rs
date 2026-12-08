@@ -936,7 +936,14 @@ impl GameState {
         for i in 0..self.players.len() {
             let position = match self.mode {
                 GameMode::Classic => self.map.spawn_for_slot(self.players[i].color_slot),
-                GameMode::Ctf => self.map.team_spawn(self.players[i].team.unwrap_or(0)),
+                GameMode::Ctf => {
+                    let team = self.players[i].team.unwrap_or(0);
+                    let index = self.players[..i]
+                        .iter()
+                        .filter(|p| p.team == Some(team))
+                        .count();
+                    self.map.team_spawn(team, index)
+                }
             };
             let player = &mut self.players[i];
             player.position = position;
