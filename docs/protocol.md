@@ -46,10 +46,12 @@ The server replies with `room_state` only when the seat was accepted. Errors:
 
 ### `input`
 
-One-button tank control. `press_seq` must increase by exactly one on every
-press edge; the simulation fires when it sees a new value. Holding the button
-does not change `press_seq`. An input that does not increase `press_seq` never
-fires.
+One-button tank control. `press_seq` is monotonic: the client increments it on
+every press edge and never reuses a value, including across rounds, rematches
+and reconnects. The simulation fires when it sees a value greater than the last
+one consumed — even if `button` is `false` (the sequence bump is the press
+edge). Holding the button does not change `press_seq`. An input that does not
+increase `press_seq` never fires.
 
 ```json
 { "v": 2, "type": "input", "button": true, "press_seq": 5 }
@@ -57,7 +59,8 @@ fires.
 
 Inputs are queued per player and applied at the next simulation tick. At most
 one pending input per player is kept (latest wins), so send the current state of
-the button rather than a stream of stale presses.
+the button rather than a stream of stale presses. If no input arrives for 10
+ticks, the server clears the held button (the tank stops thrusting).
 
 ### `matchmaking_join`
 
@@ -380,8 +383,10 @@ waiting group is started and the remaining slots are filled with bots.
 ## 7. Reconnect flow
 
 1. The socket closes → server sends `player_left` and starts the grace timer.
-2. The tank keeps its slot, color, team and score; if it dies while
-   disconnected it still respawns.
+2. The tank keeps its slot, color, team and score. A disconnected tank counts
+   as alive for the whole grace window: it can still be shot, it respawns if it
+   dies, and resetting the round does not clear its disconnected state (only a
+   reconnect does).
 3. On reconnect with a valid JWT, the server looks up `player:{id}:room`. If
    the room still exists it re-attaches the socket, sends `room_state` then
    `player_reconnect`, and the tank is human-controlled again.
