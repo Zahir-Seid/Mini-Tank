@@ -381,7 +381,17 @@ impl GameState {
                     self.players[j].position,
                     tuning.tank_radius,
                 ) {
-                    if solid_i && solid_j {
+                    // Wrecks are immovable: a tank-wreck pair moves only the
+                    // tank. Two live tanks split the correction evenly.
+                    let wreck_i = solid_i && self.players[i].is_wreck();
+                    let wreck_j = solid_j && self.players[j].is_wreck();
+                    if wreck_i && wreck_j {
+                        continue;
+                    } else if wreck_i {
+                        self.players[j].position -= contact.normal * contact.penetration;
+                    } else if wreck_j {
+                        self.players[i].position += contact.normal * contact.penetration;
+                    } else if solid_i && solid_j {
                         let half = contact.penetration * 0.5;
                         self.players[i].position += contact.normal * half;
                         self.players[j].position -= contact.normal * half;
