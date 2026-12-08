@@ -2172,4 +2172,215 @@ mod tests {
             }
         )));
     }
+
+    // ------------------------------------------------------------------
+    // PKG-B regressions
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn ctf_teammates_spawn_at_distinct_team_points() {
+        let mut map = test_map();
+        map.ctf = true;
+        map.team_spawns = vec![
+            Vec2::new(100.0, 300.0),
+            Vec2::new(100.0, 360.0),
+            Vec2::new(100.0, 420.0),
+            Vec2::new(1180.0, 300.0),
+            Vec2::new(1180.0, 360.0),
+            Vec2::new(1180.0, 420.0),
+        ];
+        let mut state = GameState::with_powerups(GameMode::Ctf, map, Tuning::default(), 1, false);
+        for i in 0..4u128 {
+            let team = (i % 2) as u8;
+            state.add_player(Player::new(
+                Uuid::from_u128(i),
+                format!("p{i}"),
+                i as u8,
+                Some(team),
+                Vec2::ZERO,
+            ));
+        }
+
+        assert_eq!(state.players[0].position, Vec2::new(100.0, 300.0));
+        assert_eq!(state.players[1].position, Vec2::new(1180.0, 300.0));
+        assert_eq!(state.players[2].position, Vec2::new(100.0, 360.0));
+        assert_eq!(state.players[3].position, Vec2::new(1180.0, 360.0));
+
+        // CTF color comes from the team, not the seat.
+        assert_eq!(state.players[0].color_slot, 0);
+        assert_eq!(state.players[1].color_slot, 1);
+        assert_eq!(state.players[2].color_slot, 0);
+        assert_eq!(state.players[3].color_slot, 1);
+    }
+
+    #[test]
+    fn reset_round_keeps_disconnected_status() {
+        let mut state = test_state(2);
+        state.players[0].status = PlayerStatus::Disconnected;
+        state.players[1].kill(None);
+
+        state.reset_round();
+
+        assert_eq!(
+            state.players[0].status,
+            PlayerStatus::Disconnected,
+            "only a reconnect may clear the disconnected state"
+        );
+        assert_eq!(state.players[1].status, PlayerStatus::Alive);
+    }
+
+    #[test]
+    fn state_hash_covers_map_tuning_and_entity_counter() {
+        let base = ctf_state(2).state_hash();
+
+        let mut map_changed = ctf_state(2);
+        map_changed.map.id += 1;
+        assert_ne!(map_changed.state_hash(), base, "map id must affect hash");
+
+        let mut tuning_changed = ctf_state(2);
+        tuning_changed.tuning.accel += 0.01;
+        assert_ne!(tuning_changed.state_hash(), base, "tuning must affect hash");
+
+        let mut counter_changed = ctf_state(2);
+        counter_changed.next_entity_id += 1;
+        assert_ne!(
+            counter_changed.state_hash(),
+            base,
+            "entity counter must affect hash"
+        );
+    }
+
+    #[test]
+    fn state_hash_covers_flag_status_and_carrier() {
+        let base = ctf_state(2).state_hash();
+        let red_id = ctf_state(2).players[0].id;
+        let blue_id = ctf_state(2).players[1].id;
+
+        let mut carried_by_red = ctf_state(2);
+        carried_by_red.flags[0].pick_up(red_id);
+        assert_ne!(
+            carried_by_red.state_hash(),
+            base,
+            "flag status must affect hash"
+        );
+
+        let mut carried_by_blue = ctf_state(2);
+        carried_by_blue.flags[0].pick_up(blue_id);
+        assert_ne!(
+            carried_by_red.state_hash(),
+            carried_by_blue.state_hash(),
+            "flag carrier must affect hash"
+        );
+
+        let mut dropped = ctf_state(2);
+        dropped.flags[0].drop(Vec2::new(1.0, 2.0), 10);
+        assert_ne!(dropped.state_hash(), base, "dropped flag must affect hash");
+    }
+
+    #[test]
+    fn state_hash_covers_obstacle_kind_and_shape() {
+        let mut wall = ctf_state(2);
+        wall.obstacles = vec![Obstacle::wall(300.0, 300.0, 10.0, 10.0)];
+        let mut pillar = ctf_state(2);
+        pillar.obstacles = vec![Obstacle::pillar(300.0, 300.0, 10.0)];
+
+        assert_ne!(
+            wall.state_hash(),
+            pillar.state_hash(),
+            "obstacle kind/shape must affect hash"
+        );
+    }
+
+    #[test]
+    fn rematch_does_not_reset_press_seq() {
+        let mut state = test_state(2);
+        state.players[0].last_press_seq = 7;
+
+        state.reset_match();
+
+        assert_eq!(
+            state.players[0].last_press_seq, 7,
+            "press_seq is monotonic for the whole match"
+        );
+    }
+
+    #[test]
+    fn press_seq_bump_fires_even_when_button_is_false() {
+        let mut state = test_state(2);
+        let id = state.players[0].id;
+
+        state.queue_input(
+            id,
+            Input {
+                button: true,
+                press_seq: 1,
+            },
+        );
+        state.step();
+        assert_eq!(state.bullets.len(), 1);
+
+        for _ in 0..state.tuning.fire_cooldown {
+            state.step();
+        }
+
+        state.queue_input(
+            id,
+            Input {
+                button: false,
+                press_seq: 2,
+            },
+        );
+        state.step();
+
+        assert_eq!(
+            state.bullets.len(),
+            2,
+            "a new press_seq is a press edge even on release"
+        );
+    }
+
+    #[test]
+    fn wreck_is_immovable_in_tank_separation() {
+        let mut state = test_state(2);
+        state.players[1].kill(None);
+        let wreck_position = state.players[1].position;
+        state.players[0].position = wreck_position - Vec2::new(30.0, 0.0);
+
+        let tuning = state.tuning.clone();
+        state.resolve_tank_collisions(&tuning);
+
+        assert_eq!(
+            state.players[1].position, wreck_position,
+            "a wreck must not be pushed"
+        );
+        assert!(
+            state.players[0].position.x < wreck_position.x - 30.0,
+            "the live tank absorbs the whole separation"
+        );
+    }
+
+    #[test]
+    fn held_clears_after_input_timeout() {
+        let mut state = test_state(2);
+        let id = state.players[0].id;
+        state.queue_input(
+            id,
+            Input {
+                button: true,
+                press_seq: 1,
+            },
+        );
+        state.step();
+        assert!(state.players[0].held);
+
+        for _ in 0..state.tuning.input_timeout_ticks {
+            state.step();
+        }
+
+        assert!(
+            !state.players[0].held,
+            "held must clear after {} ticks without input",
+            state.tuning.input_timeout_ticks
+        );
+    }
 }
