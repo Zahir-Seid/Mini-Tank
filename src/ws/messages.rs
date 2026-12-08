@@ -77,9 +77,8 @@ pub enum ServerMessage {
     PlayerLeft { player_id: Uuid },
     /// Player reconnected to an existing room
     PlayerReconnect { player_id: Uuid },
-    /// A round finished
-    RoundOver { winner: RoundWinner },
-    /// The whole match finished
+    /// The whole match finished. Round results are only sent as snapshot
+    /// events (`round_over`), not as a separate message.
     MatchOver { winner: RoundWinner },
     /// Game over (kept for backwards compatibility)
     GameOver { winner_team: Option<u8> },

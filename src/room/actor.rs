@@ -509,19 +509,19 @@ impl RoomActor {
         if current == self.last_phase {
             return;
         }
-        match &current {
-            GamePhase::RoundOver { winner, .. } => {
-                self.broadcast(ServerMessage::RoundOver { winner: *winner });
-            }
-            GamePhase::MatchOver { winner } => {
-                self.broadcast(ServerMessage::MatchOver { winner: *winner });
-            }
-            _ => {}
+        if let GamePhase::MatchOver { winner } = &current {
+            self.broadcast(ServerMessage::MatchOver { winner: *winner });
         }
         self.last_phase = current;
     }
 
     fn broadcast_snapshot(&mut self) {
+        // Nobody is listening: drop the events instead of serializing a full
+        // snapshot per tick for an empty broadcast channel.
+        if self.broadcast_tx.receiver_count() == 0 {
+            self.state.events.clear();
+            return;
+        }
         let events = std::mem::take(&mut self.state.events);
         let snapshot = self.state.snapshot_dto(events);
         self.broadcast(ServerMessage::Snapshot {
