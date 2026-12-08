@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use super::collision::circle_circle;
 use super::ctf::{Flag, FlagStatus};
-use super::map::{GameMap, Obstacle};
+use super::map::{GameMap, Obstacle, ObstacleKind, ObstacleShape};
 use super::math::{Vec2, forward};
 use super::phase::{GamePhase, RoundWinner};
 use super::player::{Controller, Input, Player, PlayerStatus};
@@ -1011,7 +1011,9 @@ impl GameState {
         for player in &mut self.players {
             player.kills = 0;
             player.deaths = 0;
-            player.last_press_seq = 0;
+            // `last_press_seq` stays monotonic across rematches: the client
+            // keeps incrementing it, and resetting it would let stale
+            // presses fire again.
         }
         self.reset_round();
         self.phase = GamePhase::Countdown {
@@ -1039,11 +1041,13 @@ impl GameState {
     pub fn state_hash(&self) -> u64 {
         let mut h = StateHasher::new();
         h.u64(self.tick);
+        h.u64(self.map.id as u64);
         h.u64(match self.mode {
             GameMode::Classic => 0,
             GameMode::Ctf => 1,
         });
         h.u64(self.powerups_enabled as u64);
+        hash_tuning(&mut h, &self.tuning);
         hash_phase(&mut h, &self.phase);
         h.u64(self.round as u64);
         for wins in &self.round_wins {
@@ -1059,6 +1063,7 @@ impl GameState {
         h.u64(self.players.len() as u64);
         for p in &self.players {
             h.bytes(p.id.as_bytes());
+            h.u64(p.seat as u64);
             h.u64(p.color_slot as u64);
             h.u64(p.team.map(|t| t as u64).unwrap_or(u64::MAX));
             match &p.status {
@@ -1080,6 +1085,7 @@ impl GameState {
             h.f32(p.velocity.y);
             h.u64(p.spin_dir as i64 as u64);
             h.u64(p.held as u64);
+            h.u64(p.input_age as u64);
             h.u64(p.last_press_seq as u64);
             h.u64(p.fire_cooldown as u64);
             h.u64(p.shield_ticks as u64);
@@ -1122,11 +1128,44 @@ impl GameState {
             h.u64(f.team as u64);
             h.f32(f.base_position.x);
             h.f32(f.base_position.y);
+            match &f.status {
+                FlagStatus::AtBase => h.u64(0),
+                FlagStatus::Carried { by_player } => {
+                    h.u64(1);
+                    h.bytes(by_player.as_bytes());
+                }
+                FlagStatus::Dropped {
+                    position,
+                    return_ticks,
+                } => {
+                    h.u64(2);
+                    h.f32(position.x);
+                    h.f32(position.y);
+                    h.u64(*return_ticks as u64);
+                }
+            }
         }
 
         h.u64(self.obstacles.len() as u64);
         for o in &self.obstacles {
             h.u64(o.id as u64);
+            h.u64(match o.kind {
+                ObstacleKind::Wall => 0,
+                ObstacleKind::Pillar => 1,
+                ObstacleKind::Crate => 2,
+                ObstacleKind::Hazard => 3,
+            });
+            match o.shape {
+                ObstacleShape::Box { half } => {
+                    h.u64(0);
+                    h.f32(half.x);
+                    h.f32(half.y);
+                }
+                ObstacleShape::Circle { radius } => {
+                    h.u64(1);
+                    h.f32(radius);
+                }
+            }
             h.f32(o.position.x);
             h.f32(o.position.y);
             h.u64(o.hits_remaining as u64);
@@ -1143,6 +1182,45 @@ impl GameState {
 
         h.0
     }
+}
+
+fn hash_tuning(h: &mut StateHasher, t: &Tuning) {
+    h.u64(t.tick_rate_hz as u64);
+    h.u64(t.color_slots as u64);
+    h.f32(t.tank_radius);
+    h.f32(t.rot_step_deg);
+    h.f32(t.accel);
+    h.f32(t.damping);
+    h.u64(t.input_timeout_ticks as u64);
+    h.u64(t.fire_cooldown as u64);
+    h.u64(t.rapid_fire_cooldown as u64);
+    h.f32(t.muzzle_offset);
+    h.f32(t.bullet_speed);
+    h.f32(t.bullet_radius);
+    h.u64(t.bullet_lifetime_ticks as u64);
+    h.u64(t.bullet_owner_immunity_ticks as u64);
+    h.u64(t.bullet_substeps as u64);
+    h.u64(t.shield_max_ticks as u64);
+    h.u64(t.rapid_ticks as u64);
+    h.u64(t.multi_ticks as u64);
+    h.f32(t.multishot_spread_deg);
+    h.u64(t.powerup_respawn_min_ticks as u64);
+    h.u64(t.powerup_respawn_max_ticks as u64);
+    h.f32(t.powerup_pickup_radius);
+    h.u64(t.ctf_respawn_ticks as u64);
+    h.u64(t.ctf_spawn_shield_ticks as u64);
+    h.u64(t.flag_return_ticks as u64);
+    h.u64(t.ctf_captures_to_win as u64);
+    h.u64(t.ctf_time_limit_ticks as u64);
+    h.f32(t.flag_pickup_radius);
+    h.f32(t.flag_capture_radius);
+    h.f32(t.flag_speed_factor);
+    h.u64(t.rounds_to_win as u64);
+    h.u64(t.countdown_ticks as u64);
+    h.u64(t.round_over_ticks as u64);
+    h.u64(t.crate_hits as u64);
+    h.u64(t.crates_destructible as u64);
+    h.u64(t.collision_iterations as u64);
 }
 
 fn hash_phase(h: &mut StateHasher, phase: &GamePhase) {
