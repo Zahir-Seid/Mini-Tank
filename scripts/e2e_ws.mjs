@@ -31,6 +31,16 @@ async function register(username) {
   return res.json();
 }
 
+/// Mint a single-use WebSocket ticket for a JWT.
+async function wsTicket(token) {
+  const res = await fetch(`http://${HOST}:${PORT}/auth/ws-ticket`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error(`ws-ticket: ${res.status}`);
+  return (await res.json()).ticket;
+}
+
 // ---------------------------------------------------------------- WebSocket
 
 class WsClient {
@@ -46,12 +56,12 @@ class WsClient {
     this.jsonMessages = 0;
   }
 
-  connect(token) {
+  connect(ticket) {
     return new Promise((resolve, reject) => {
       const key = crypto.randomBytes(16).toString("base64");
       const socket = net.connect(PORT, HOST, () => {
         socket.write(
-          `GET /ws?token=${encodeURIComponent(token)} HTTP/1.1\r\n` +
+          `GET /ws?ticket=${encodeURIComponent(ticket)} HTTP/1.1\r\n` +
             `Host: ${HOST}:${PORT}\r\n` +
             `Upgrade: websocket\r\n` +
             `Connection: Upgrade\r\n` +
@@ -276,7 +286,10 @@ async function classicScenario() {
     const ws = new WsClient(`classic-${index}`);
     return { account, ws, id: account.player_id };
   });
-  for (const client of clients) await client.ws.connect(client.account.token);
+  for (const client of clients) {
+    const ticket = await wsTicket(client.account.token);
+    await client.ws.connect(ticket);
+  }
 
   await openRoom({ mode: "classic_2", mapId: 1, players: clients });
   console.log("room ready, waiting for countdown");
@@ -351,8 +364,15 @@ async function classicScenario() {
   await chatWaiter;
   await pongWaiter;
 
-  const winner = await Promise.race(clients.map((client) => client.ws.waitType("round_over", 180000)));
-  console.log(`round_over winner: ${JSON.stringify(winner.winner)}`);
+  // `round_over` is a snapshot event (there is no separate server message).
+  const isRoundOver = (message) =>
+    message.type === "snapshot" &&
+    ((typeof message.snapshot.phase === "object" && message.snapshot.phase.round_over) ||
+      (message.snapshot.events?.some((event) => event.type === "round_over") ?? false));
+  const winner = await Promise.race(
+    clients.map((client) => client.ws.waitFor(isRoundOver, 180000, "round_over")),
+  );
+  console.log(`round_over: ${JSON.stringify(winner.snapshot.phase)}`);
   await sleep(1000);
   for (const client of clients) client.ws.close();
   await sleep(200);
@@ -371,7 +391,10 @@ async function ctfScenario() {
     const ws = new WsClient(`ctf-${index}`);
     return { account, ws, id: account.player_id };
   });
-  for (const client of clients) await client.ws.connect(client.account.token);
+  for (const client of clients) {
+    const ticket = await wsTicket(client.account.token);
+    await client.ws.connect(ticket);
+  }
 
   const attacker = clients[0];
   let ownBase = null;
