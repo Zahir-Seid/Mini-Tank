@@ -37,6 +37,13 @@ server replies with exactly one `room_state`, then a `snapshot` every tick.
 If the player is not already seated, the room seats them (subject to capacity).
 If they are already seated, this acts as a reconnect.
 
+The server replies with `room_state` only when the seat was accepted. Errors:
+
+- `409` when `player:{id}:room` points at another live room (leave it first).
+- `404` when the room no longer exists.
+- `409` when the room is full.
+- `403` when a matchmaking room was not reserved for this player.
+
 ### `input`
 
 One-button tank control. `press_seq` must increase by exactly one on every
@@ -102,6 +109,16 @@ human in the room has voted.
 
 ```json
 { "v": 2, "type": "rematch" }
+```
+
+### `start_room`
+
+Host-only early start for a private room. The host fills every empty seat with a
+bot (at least two tanks in total) and starts the countdown. Ignored for
+non-hosts.
+
+```json
+{ "v": 2, "type": "start_room" }
 ```
 
 ### `chat_message`
@@ -246,7 +263,9 @@ Pushed to every queued player when a match is formed.
 { "type": "match_found", "room_id": "…", "countdown_secs": 5 }
 ```
 
-The client should then open/reuse its WebSocket and send `join_room`.
+The client should then open/reuse its WebSocket and send `join_room`. The seat is
+reserved for 15 seconds. Unclaimed seats are taken over by bots, and a room where
+no human claims a seat shuts down.
 
 ### `room_created`
 
