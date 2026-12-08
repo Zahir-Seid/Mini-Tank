@@ -4,12 +4,14 @@ This document is the contract between the Rust server and the game client. It
 matches the types in `src/ws/messages.rs`, `src/game/snapshot.rs` and the HTTP
 handlers in `src/matchmaking/handler.rs`.
 
-- **Transport:** WebSocket at `GET /ws?token=<JWT>`.
+- **Transport:** WebSocket at `GET /ws?ticket=<one-time ticket>`. Mint the
+  ticket with `POST /auth/ws-ticket` (Bearer JWT). Tickets are single-use and
+  expire after 30 seconds; the JWT itself never appears in the WS query string.
 - **Encoding:** UTF-8 JSON, one message per WebSocket text frame.
 - **Version:** every client message carries `"v": 2`. The server rejects any
   other version with an `error` message and ignores the payload.
-- **Identity:** all player identity comes from the JWT. Clients never send
-  `player_id`; the server derives it from the token.
+- **Identity:** all player identity comes from the JWT that minted the ticket.
+  Clients never send `player_id`; the server derives it from the ticket.
 
 ## 1. Envelope
 
@@ -308,13 +310,12 @@ sets `bot = true` and the tank stays in play.
 { "type": "error", "code": 400, "message": "Not in a room" }
 ```
 
-### `round_over` / `match_over`
+### `match_over`
 
-Sent as discrete messages at the phase boundary (the same transitions also
-appear in `snapshot.phase` and `snapshot.events`).
+Sent as a discrete message at the phase boundary. Round results are only sent
+inside `snapshot.events` (`round_over`), not as a separate message.
 
 ```json
-{ "type": "round_over", "winner": { "player": 1 } }
 { "type": "match_over", "winner": { "team": 0 } }
 ```
 
@@ -340,13 +341,14 @@ Sent when the room's broadcast channel closes (room torn down).
 
 ## 5. HTTP endpoints
 
-All endpoints except `/auth/*` and `/ws` require `Authorization: Bearer <JWT>`.
-Player identity is always taken from the token.
+All endpoints except `/auth/register`, `/auth/login` and `/ws` require
+`Authorization: Bearer <JWT>`. Player identity is always taken from the token.
 
 | method | path | body | response |
 | --- | --- | --- | --- |
 | POST | `/auth/register` | `{username, password}` | `{token, player_id, username}` |
 | POST | `/auth/login` | `{username, password}` | `{token, player_id, username}` |
+| POST | `/auth/ws-ticket` | — (Bearer) | `{ticket, expires_in}` |
 | POST | `/matchmaking/join` | `{mode}` | `{queued, mode, match_found}` |
 | POST | `/matchmaking/leave` | `{mode}` | `{removed}` |
 | POST | `/matchmaking/private` | `{mode, map_id}` | `{room_id, invite_code}` |
@@ -387,7 +389,8 @@ waiting group is started and the remaining slots are filled with bots.
    as alive for the whole grace window: it can still be shot, it respawns if it
    dies, and resetting the round does not clear its disconnected state (only a
    reconnect does).
-3. On reconnect with a valid JWT, the server looks up `player:{id}:room`. If
+3. On reconnect with a valid ticket (minted from the JWT), the server looks up
+   `player:{id}:room`. If
    the room still exists it re-attaches the socket, sends `room_state` then
    `player_reconnect`, and the tank is human-controlled again.
 4. If the grace timer expires first, the tank becomes bot-controlled (still
@@ -402,6 +405,8 @@ Redis is the source of truth for queue membership and room assignment:
 - `player:{id}:room` — current room, TTL 1 hour.
 - `room:{id}:players` — roster set, TTL 1 hour.
 - `invite:{code}` — invite code → room id, TTL 1 hour.
+- `ws:ticket:{ticket}` — ticket → player identity JSON, TTL 30 s. Redeemed
+  atomically with a GET+DEL Lua script, so a ticket works exactly once.
 
 Queue pops use a Lua script so "pop N if at least N are waiting" is atomic.
 `ConnectionRegistry` (player id → outbound channel) is local to one server

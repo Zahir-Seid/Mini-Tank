@@ -25,7 +25,7 @@ cargo run
 
 The server listens on `http://127.0.0.1:3000`:
 
-- WebSocket: `ws://127.0.0.1:3000/ws?token=<JWT>`
+- WebSocket: `ws://127.0.0.1:3000/ws?ticket=<one-time ticket>` (mint it via `POST /auth/ws-ticket`)
 - Swagger UI: `http://127.0.0.1:3000/swagger-ui`
 - OpenAPI JSON: `http://127.0.0.1:3000/api-docs/openapi.json`
 
@@ -52,7 +52,7 @@ yet), so logging in again with the same username returns the same player id.
 ## Play
 
 - HTTP matchmaking: `POST /matchmaking/join` with `{"mode":"classic_2"}`, then
-  connect to `/ws?token=...` and send `{"v":2,"type":"join_room","room_id":"..."}`
+  connect to `/ws?ticket=...` and send `{"v":2,"type":"join_room","room_id":"..."}`
   when you receive `match_found`.
 - Private rooms: `POST /matchmaking/private` with `{"mode":"ctf_2v2","map_id":4}`,
   then share the invite code and `POST /matchmaking/private/join`.
