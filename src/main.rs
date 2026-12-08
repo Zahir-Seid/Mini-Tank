@@ -47,6 +47,7 @@ pub struct AppState {
     paths(
         auth::handlers::register,
         auth::handlers::login,
+        auth::handlers::ws_ticket,
         matchmaking::handler::join_queue,
         matchmaking::handler::leave_queue,
         matchmaking::handler::create_private_room,
@@ -57,6 +58,7 @@ pub struct AppState {
             auth::handlers::RegisterRequest,
             auth::handlers::LoginRequest,
             auth::handlers::AuthResponse,
+            auth::handlers::WsTicketResponse,
             matchmaking::handler::JoinQueueRequest,
             matchmaking::handler::JoinQueueResponse,
             matchmaking::handler::MatchFoundInfo,
@@ -105,7 +107,16 @@ fn build_router(state: AppState) -> Router {
         // Protected routes
         .merge(protected)
         .layer(cors)
-        .layer(TraceLayer::new_for_http())
+        // Log only method + path: query strings can carry one-time WS tickets.
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|request: &axum::http::Request<_>| {
+                tracing::info_span!(
+                    "http",
+                    method = %request.method(),
+                    path = %request.uri().path()
+                )
+            }),
+        )
         .with_state(state)
 }
 

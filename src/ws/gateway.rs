@@ -14,6 +14,7 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::AppState;
+use crate::auth::handlers::WsTicketData;
 use crate::error::AppError;
 use crate::matchmaking::queue::MatchmakingQueue;
 use crate::room::handle::RoomHandle;
@@ -27,14 +28,14 @@ static NEXT_CONN_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Deserialize)]
 pub struct WsQuery {
-    /// JWT token passed as query param on WS upgrade
-    pub token: String,
+    /// Single-use ticket minted by `POST /auth/ws-ticket`.
+    pub ticket: String,
 }
 
-fn extract_claims(state: &AppState, token: &str) -> Option<(Uuid, String)> {
-    let claims = state.jwt.validate(token).ok()?;
-    let player_id = claims.player_id().ok()?;
-    Some((player_id, claims.username))
+/// Redeem the one-time ticket. See `auth::handlers::redeem_ws_ticket`.
+async fn redeem_ticket(state: &AppState, ticket: &str) -> Option<WsTicketData> {
+    let mut redis = state.redis.clone();
+    crate::auth::handlers::redeem_ws_ticket(&mut redis, ticket).await
 }
 
 // WebSocket upgrade handler — registered in main.rs
@@ -43,11 +44,15 @@ pub async fn ws_handler(
     Query(query): Query<WsQuery>,
     State(state): State<AppState>,
 ) -> impl IntoResponse {
-    match extract_claims(&state, &query.token) {
-        Some((player_id, username)) => {
-            ws.on_upgrade(move |socket| handle_socket(socket, state, player_id, username))
-        }
-        None => (axum::http::StatusCode::UNAUTHORIZED, "Invalid token").into_response(),
+    match redeem_ticket(&state, &query.ticket).await {
+        Some(ticket) => ws.on_upgrade(move |socket| {
+            handle_socket(socket, state, ticket.player_id, ticket.username)
+        }),
+        None => (
+            axum::http::StatusCode::UNAUTHORIZED,
+            "Invalid or expired ticket",
+        )
+            .into_response(),
     }
 }
 
@@ -58,10 +63,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, player_id: Uuid, user
     // Local outbound channel so matchmaking results and other server pushes
     // reach this connection. The registry keeps only the newest connection.
     let (out_tx, mut out_rx) = mpsc::channel::<Outbound>(64);
-    state
-        .connections
-        .register(player_id, conn_id, out_tx)
-        .await;
+    state.connections.register(player_id, conn_id, out_tx).await;
 
     // Each connection tracks which room it's in.
     let mut current_room_id: Option<Uuid> = None;

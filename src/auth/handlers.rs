@@ -1,9 +1,10 @@
-use axum::{Json, extract::State};
+use axum::{Extension, Json, extract::State};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::AppState;
+use crate::auth::jwt::Claims;
 use crate::error::{AppError, AppResult};
 
 // -------------------------------------------------------
@@ -110,5 +111,94 @@ pub async fn login(
         token,
         player_id,
         username: body.username,
+    }))
+}
+
+// -------------------------------------------------------
+// WebSocket ticket
+// -------------------------------------------------------
+
+/// Lifetime of a one-time WebSocket ticket.
+pub const WS_TICKET_TTL_SECS: u64 = 30;
+
+/// Redis key for a single-use WS ticket.
+pub fn ws_ticket_key(ticket: &str) -> String {
+    format!("ws:ticket:{ticket}")
+}
+
+/// Atomically read and delete a ticket so it can only be redeemed once.
+const REDEEM_TICKET_SCRIPT: &str = r#"
+local value = redis.call('GET', KEYS[1])
+if value then
+    redis.call('DEL', KEYS[1])
+end
+return value
+"#;
+
+/// Redeem a WS ticket. Returns `None` if it is unknown, expired or reused.
+pub async fn redeem_ws_ticket(
+    redis: &mut redis::aio::ConnectionManager,
+    ticket: &str,
+) -> Option<WsTicketData> {
+    let value: Option<String> = redis::cmd("EVAL")
+        .arg(REDEEM_TICKET_SCRIPT)
+        .arg(1)
+        .arg(ws_ticket_key(ticket))
+        .query_async(redis)
+        .await
+        .ok()?;
+    serde_json::from_str(&value?).ok()
+}
+
+/// Identity stored in the ticket. The ticket replaces the JWT in the WS query
+/// string, which would otherwise leak into logs, proxies and browser history.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WsTicketData {
+    pub player_id: Uuid,
+    pub username: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WsTicketResponse {
+    pub ticket: String,
+    /// Seconds until the ticket expires.
+    pub expires_in: u64,
+}
+
+/// Mint a single-use ticket for the WebSocket upgrade.
+#[utoipa::path(
+    post,
+    path = "/auth/ws-ticket",
+    tag = "auth",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "Single-use WS ticket", body = WsTicketResponse),
+        (status = 401, description = "Missing or invalid token"),
+    )
+)]
+pub async fn ws_ticket(
+    State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
+) -> AppResult<Json<WsTicketResponse>> {
+    let player_id = claims.player_id()?;
+    let ticket = Uuid::new_v4().to_string();
+    let payload = serde_json::to_string(&WsTicketData {
+        player_id,
+        username: claims.username.clone(),
+    })?;
+
+    let mut redis = state.redis.clone();
+    redis::cmd("SET")
+        .arg(ws_ticket_key(&ticket))
+        .arg(payload)
+        .arg("EX")
+        .arg(WS_TICKET_TTL_SECS)
+        .query_async::<String>(&mut redis)
+        .await
+        .map_err(AppError::Redis)?;
+
+    Ok(Json(WsTicketResponse {
+        ticket,
+        expires_in: WS_TICKET_TTL_SECS,
     }))
 }
