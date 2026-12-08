@@ -15,6 +15,8 @@ pub struct Tuning {
     pub rot_step_deg: f32,
     pub accel: f32,
     pub damping: f32,
+    /// Ticks without any input before `held` is cleared.
+    pub input_timeout_ticks: u32,
 
     // ---- shooting ----
     pub fire_cooldown: u32,
@@ -67,6 +69,7 @@ impl Default for Tuning {
             rot_step_deg: 7.0,
             accel: 0.88,
             damping: 0.857,
+            input_timeout_ticks: 10,
 
             fire_cooldown: 6,
             rapid_fire_cooldown: 2,

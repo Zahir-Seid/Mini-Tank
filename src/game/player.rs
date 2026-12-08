@@ -61,7 +61,11 @@ pub struct Player {
     pub spin_dir: i8,
     /// Current button state (held this tick).
     pub held: bool,
-    /// Highest press sequence already consumed.
+    /// Ticks since the last input sample. `held` clears after
+    /// `Tuning::input_timeout_ticks` with no input.
+    pub input_age: u32,
+    /// Highest press sequence already consumed. Monotonic for the whole
+    /// connection/match: never reset, so stale messages cannot fire.
     pub last_press_seq: u32,
     pub fire_cooldown: u32,
     pub shield_ticks: u32,
@@ -92,6 +96,7 @@ impl Player {
             velocity: Vec2::ZERO,
             spin_dir,
             held: false,
+            input_age: 0,
             last_press_seq: 0,
             fire_cooldown: 0,
             shield_ticks: 0,
@@ -133,13 +138,15 @@ impl Player {
     }
 
     /// Apply one input sample. Returns `true` on a fire edge
-    /// (a `press_seq` we have not consumed yet).
+    /// (a `press_seq` we have not consumed yet). A new `press_seq` fires
+    /// even when `button` is false: the press edge is the sequence bump.
     pub fn apply_input(&mut self, button: bool, press_seq: u32) -> bool {
         let fire = press_seq > self.last_press_seq;
         if fire {
             self.last_press_seq = press_seq;
         }
         self.held = button;
+        self.input_age = 0;
         fire
     }
 

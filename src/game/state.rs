@@ -262,6 +262,16 @@ impl GameState {
 
     /// Returns `(fire_intents, release_intents)` as player indices.
     fn apply_inputs(&mut self) -> (Vec<usize>, Vec<usize>) {
+        // A connection that stops sending input must not keep driving the
+        // tank forever: clear `held` after the timeout.
+        let timeout = self.tuning.input_timeout_ticks;
+        for player in &mut self.players {
+            player.input_age = player.input_age.saturating_add(1);
+            if player.input_age >= timeout {
+                player.held = false;
+            }
+        }
+
         let mut pending = std::mem::take(&mut self.pending_inputs);
         pending.sort_by_key(|item| self.input_order_key(item.player_id));
         let mut fires = Vec::new();
