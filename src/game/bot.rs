@@ -9,15 +9,16 @@ use super::tuning::Tuning;
 pub struct BotBrain;
 
 impl BotBrain {
-    /// `skill` is 0..=1. Higher skill means tighter aim tolerance.
+    /// Drive a bot through the same one-button interface as a human.
+    /// Behavior constants live in `Tuning::bot`.
     pub fn compute_input(
         bot: &Player,
         target: Option<Vec2>,
         obstacles: &[Obstacle],
-        _tuning: &Tuning,
+        tuning: &Tuning,
         rng: &mut SplitMix64,
-        skill: f32,
     ) -> Input {
+        let bots = &tuning.bot;
         let idle = Input {
             button: false,
             press_seq: bot.last_press_seq,
@@ -38,8 +39,8 @@ impl BotBrain {
         let current = angle_deg(facing);
         let desired = angle_deg(to_target);
         let diff = angle_diff_deg(current, desired);
-        let skill = skill.clamp(0.0, 1.0);
-        let tolerance = 6.0 + (1.0 - skill) * 18.0;
+        let skill = bots.skill.clamp(0.0, 1.0);
+        let tolerance = bots.aim_tolerance_deg + (1.0 - skill) * bots.aim_tolerance_skill_deg;
 
         // Bullets are stopped by walls, pillars and crates; hazards let them
         // pass, so only real cover counts as a blocked firing line.
@@ -50,13 +51,13 @@ impl BotBrain {
 
         // Look-ahead in the travel direction. The spec forbids holding toward
         // a hazard, so the approach branch is gated on this.
-        let look_ahead = bot.position + facing * 60.0;
+        let look_ahead = bot.position + facing * bots.hazard_lookahead;
         let hazard_ahead = obstacles
             .iter()
             .filter(|obstacle| obstacle.is_hazard())
             .any(|obstacle| obstacle.raycast(bot.position, look_ahead).is_some());
 
-        if diff.abs() < tolerance && !blocked && rng.chance(0.25) {
+        if diff.abs() < tolerance && !blocked && rng.chance(bots.fire_chance) {
             // Aimed: press once (fire edge).
             return Input {
                 button: true,
@@ -64,11 +65,11 @@ impl BotBrain {
             };
         }
 
-        if dist > 120.0
-            && diff.abs() < tolerance * 2.0
+        if dist > bots.approach_distance
+            && diff.abs() < tolerance * bots.approach_tolerance_factor
             && !blocked
             && !hazard_ahead
-            && rng.chance(0.6)
+            && rng.chance(bots.approach_chance)
         {
             // Approach without a new press edge.
             return Input {
@@ -82,11 +83,12 @@ impl BotBrain {
     }
 }
 
-/// Nearest living enemy position.
+/// Nearest living enemy position. Teammates are never targets: in CTF both
+/// teammates share a team, in Classic every other tank is an enemy.
 pub fn nearest_target(bot: &Player, players: &[Player]) -> Option<Vec2> {
     players
         .iter()
-        .filter(|p| p.id != bot.id && p.is_alive())
+        .filter(|p| p.id != bot.id && p.is_alive() && !(bot.team.is_some() && p.team == bot.team))
         .min_by(|a, b| {
             let da = (a.position - bot.position).length_sq();
             let db = (b.position - bot.position).length_sq();
@@ -136,7 +138,6 @@ mod tests {
                 &map.obstacles,
                 &Tuning::default(),
                 &mut rng,
-                1.0,
             );
             let holding = input.button && input.press_seq == bot.last_press_seq;
             assert!(
@@ -161,7 +162,6 @@ mod tests {
                 std::slice::from_ref(&wall),
                 &Tuning::default(),
                 &mut rng,
-                1.0,
             );
             assert_eq!(
                 input.press_seq, bot.last_press_seq,
@@ -179,7 +179,7 @@ mod tests {
         let fired = (0..256).any(|seed| {
             let mut rng = SplitMix64::new(seed);
             let input =
-                BotBrain::compute_input(&bot, Some(target), &[], &Tuning::default(), &mut rng, 1.0);
+                BotBrain::compute_input(&bot, Some(target), &[], &Tuning::default(), &mut rng);
             input.press_seq > bot.last_press_seq
         });
         assert!(fired, "bot never fired with a clear line");
@@ -200,7 +200,6 @@ mod tests {
                 &map.obstacles,
                 &Tuning::default(),
                 &mut rng,
-                0.5,
             );
             assert!(
                 input.press_seq == bot.last_press_seq || input.press_seq == bot.last_press_seq + 1,
@@ -213,5 +212,51 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn never_targets_a_teammate() {
+        let bot = Player::new(
+            Uuid::from_u128(1),
+            "bot".to_string(),
+            0,
+            Some(0),
+            Vec2::ZERO,
+        );
+        let teammate = Player::new(
+            Uuid::from_u128(2),
+            "mate".to_string(),
+            1,
+            Some(0),
+            Vec2::new(10.0, 0.0),
+        );
+        let enemy = Player::new(
+            Uuid::from_u128(3),
+            "enemy".to_string(),
+            2,
+            Some(1),
+            Vec2::new(500.0, 0.0),
+        );
+
+        let target =
+            nearest_target(&bot, &[teammate.clone(), enemy.clone()]).expect("an enemy is present");
+        assert_eq!(
+            target, enemy.position,
+            "must aim at the enemy, not the teammate"
+        );
+
+        // Only a teammate left: no target at all.
+        assert!(nearest_target(&bot, &[teammate]).is_none());
+
+        // Classic has no teams: every other tank is an enemy.
+        let classic_bot = Player::new(Uuid::from_u128(4), "solo".to_string(), 0, None, Vec2::ZERO);
+        let other = Player::new(
+            Uuid::from_u128(5),
+            "other".to_string(),
+            1,
+            None,
+            Vec2::new(50.0, 0.0),
+        );
+        assert!(nearest_target(&classic_bot, &[other]).is_some());
     }
 }

@@ -1221,6 +1221,14 @@ fn hash_tuning(h: &mut StateHasher, t: &Tuning) {
     h.u64(t.crate_hits as u64);
     h.u64(t.crates_destructible as u64);
     h.u64(t.collision_iterations as u64);
+    h.f32(t.bot.skill);
+    h.f32(t.bot.aim_tolerance_deg);
+    h.f32(t.bot.aim_tolerance_skill_deg);
+    h.f32(t.bot.fire_chance);
+    h.f32(t.bot.approach_distance);
+    h.f32(t.bot.approach_tolerance_factor);
+    h.f32(t.bot.approach_chance);
+    h.f32(t.bot.hazard_lookahead);
 }
 
 fn hash_phase(h: &mut StateHasher, phase: &GamePhase) {

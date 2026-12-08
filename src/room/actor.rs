@@ -406,7 +406,6 @@ impl RoomActor {
                 &obstacles,
                 &tuning,
                 &mut rng,
-                0.6,
             );
             self.state.queue_input(bot.id, input);
         }

@@ -57,6 +57,45 @@ pub struct Tuning {
     pub crate_hits: u8,
     pub crates_destructible: bool,
     pub collision_iterations: u32,
+
+    // ---- bots ----
+    pub bot: BotTuning,
+}
+
+/// Constants used by the server-side bot brain.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BotTuning {
+    /// Controller skill, 0..=1. Higher skill means a tighter aim tolerance.
+    pub skill: f32,
+    /// Aim tolerance at skill 1, in degrees.
+    pub aim_tolerance_deg: f32,
+    /// Extra tolerance at skill 0.
+    pub aim_tolerance_skill_deg: f32,
+    /// Chance to fire once aimed with a clear line.
+    pub fire_chance: f32,
+    /// Only approach targets farther than this.
+    pub approach_distance: f32,
+    /// Approach requires the aim error below tolerance * this factor.
+    pub approach_tolerance_factor: f32,
+    /// Chance to hold while approaching.
+    pub approach_chance: f32,
+    /// Forward look-ahead checked for hazards while approaching.
+    pub hazard_lookahead: f32,
+}
+
+impl Default for BotTuning {
+    fn default() -> Self {
+        Self {
+            skill: 0.6,
+            aim_tolerance_deg: 6.0,
+            aim_tolerance_skill_deg: 18.0,
+            fire_chance: 0.25,
+            approach_distance: 120.0,
+            approach_tolerance_factor: 2.0,
+            approach_chance: 0.6,
+            hazard_lookahead: 60.0,
+        }
+    }
 }
 
 impl Default for Tuning {
@@ -104,6 +143,8 @@ impl Default for Tuning {
             crate_hits: 3,
             crates_destructible: true,
             collision_iterations: 2,
+
+            bot: BotTuning::default(),
         }
     }
 }
