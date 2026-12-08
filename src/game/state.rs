@@ -970,7 +970,11 @@ impl GameState {
             player.rapid_ticks = 0;
             player.multi_ticks = 0;
             player.carrying_flag = None;
-            player.status = PlayerStatus::Alive;
+            // A missing connection is a connection fact, not a round fact:
+            // only a reconnect clears it.
+            if !player.is_disconnected() {
+                player.status = PlayerStatus::Alive;
+            }
         }
         self.bullets.clear();
         let rng = &mut self.rng;
