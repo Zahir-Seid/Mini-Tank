@@ -41,6 +41,8 @@ pub enum ClientMessage {
     JoinPrivateRoom { invite_code: String },
     /// Vote to restart the match after it ends
     Rematch,
+    /// Host-only: fill empty seats with bots and start the countdown early.
+    StartRoom,
     /// Chat message within the room
     ChatMessage { content: String },
     /// Ping for latency measurement

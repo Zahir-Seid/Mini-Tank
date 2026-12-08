@@ -80,6 +80,21 @@ pub async fn route(
             None
         }
 
+        ClientMessage::StartRoom => {
+            let Some(room_id) = room_id else {
+                return Some(ServerMessage::error(400, "Not in a room"));
+            };
+            let handle = match state.room_manager.get(room_id).await {
+                Ok(handle) => handle,
+                Err(_) => return Some(ServerMessage::error(404, "Room not found")),
+            };
+            if let Err(error) = handle.start_room(player_id).await {
+                warn!(error = %error, "Failed to start room");
+                return Some(ServerMessage::error(400, error.to_string()));
+            }
+            None
+        }
+
         ClientMessage::MatchmakingJoin { mode } => {
             match crate::matchmaking::service::join_queue(state, player_id, username, &mode).await {
                 Ok(_) => None, // match_found is pushed through the registry

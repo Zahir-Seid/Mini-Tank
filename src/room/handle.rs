@@ -39,20 +39,23 @@ impl RoomHandle {
             .map_err(|_| AppError::RoomNotFound(self.room_id.to_string()))
     }
 
+    /// Attach a player to the room. Fails when the room is full, the player is
+    /// not invited, or the actor is gone.
     pub async fn join(&self, player_id: Uuid, username: String) -> AppResult<()> {
+        let (reply, rx) = oneshot::channel();
         self.send(RoomCommand::Join {
             player_id,
             username,
+            reply,
         })
-        .await
+        .await?;
+        rx.await
+            .map_err(|_| AppError::RoomNotFound(self.room_id.to_string()))?
     }
 
-    pub async fn add_bot(&self, player_id: Uuid, username: String) -> AppResult<()> {
-        self.send(RoomCommand::AddBot {
-            player_id,
-            username,
-        })
-        .await
+    /// Host-only early start for private rooms.
+    pub async fn start_room(&self, player_id: Uuid) -> AppResult<()> {
+        self.send(RoomCommand::StartRoom { player_id }).await
     }
 
     pub async fn input(&self, player_id: Uuid, button: bool, press_seq: u32) -> AppResult<()> {

@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use axum::{
     extract::{
         Query, State,
@@ -12,11 +14,16 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::AppState;
+use crate::error::AppError;
 use crate::matchmaking::queue::MatchmakingQueue;
 use crate::room::handle::RoomHandle;
 
 use super::messages::{ClientMessage, InboundEnvelope, PROTOCOL_VERSION, ServerMessage};
+use super::registry::Outbound;
 use super::router;
+
+/// Monotonic id for one WebSocket connection. Never enters the simulation.
+static NEXT_CONN_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Deserialize)]
 pub struct WsQuery {
@@ -46,20 +53,26 @@ pub async fn ws_handler(
 
 async fn handle_socket(socket: WebSocket, state: AppState, player_id: Uuid, username: String) {
     let (mut sender, mut receiver) = socket.split();
+    let conn_id = NEXT_CONN_ID.fetch_add(1, Ordering::Relaxed);
 
     // Local outbound channel so matchmaking results and other server pushes
-    // reach this connection (defect 4).
-    let (out_tx, mut out_rx) = mpsc::channel::<String>(64);
-    state.connections.register(player_id, out_tx).await;
+    // reach this connection. The registry keeps only the newest connection.
+    let (out_tx, mut out_rx) = mpsc::channel::<Outbound>(64);
+    state
+        .connections
+        .register(player_id, conn_id, out_tx)
+        .await;
 
     // Each connection tracks which room it's in.
     let mut current_room_id: Option<Uuid> = None;
     // Snapshot broadcast subscription — set when the client joins a room.
     let mut snapshot_rx: Option<broadcast::Receiver<String>> = None;
+    // A newer connection replaced this one: close without touching the room.
+    let mut superseded = false;
 
-    info!(player_id = %player_id, "WebSocket connection established");
+    info!(player_id = %player_id, conn_id, "WebSocket connection established");
 
-    // Defect 8: if this player already belongs to a room, re-attach them.
+    // If this player already belongs to a room, re-attach them.
     if let Ok(Some(room_id)) = MatchmakingQueue::new(state.redis.clone())
         .get_player_room(player_id)
         .await
@@ -89,12 +102,10 @@ async fn handle_socket(socket: WebSocket, state: AppState, player_id: Uuid, user
                     }
                     Some(Ok(Message::Close(_))) | None => {
                         info!(player_id = %player_id, "WebSocket closed");
-                        handle_disconnect(&state, player_id, current_room_id).await;
                         break;
                     }
                     Some(Err(e)) => {
                         warn!(player_id = %player_id, error = %e, "WebSocket error");
-                        handle_disconnect(&state, player_id, current_room_id).await;
                         break;
                     }
                     _ => {} // ping/pong/binary ignored
@@ -103,9 +114,19 @@ async fn handle_socket(socket: WebSocket, state: AppState, player_id: Uuid, user
 
             // Registry push: matchmaking results, server notices
             pushed = out_rx.recv() => {
-                let Some(json) = pushed else { break };
-                if sender.send(Message::Text(json.into())).await.is_err() {
-                    break;
+                match pushed {
+                    Some(Outbound::Json(json)) => {
+                        if sender.send(Message::Text(json.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Outbound::Superseded) => {
+                        let err = ServerMessage::error(409, "connection superseded").to_json();
+                        let _ = sender.send(Message::Text(err.into())).await;
+                        superseded = true;
+                        break;
+                    }
+                    None => break,
                 }
             }
 
@@ -138,8 +159,14 @@ async fn handle_socket(socket: WebSocket, state: AppState, player_id: Uuid, user
         }
     }
 
-    state.connections.unregister(player_id).await;
-    info!(player_id = %player_id, "WebSocket handler exited");
+    // Even if the Superseded push was lost (full channel), the registry id
+    // check keeps an old connection from marking the player disconnected.
+    let superseded_by_registry = !state.connections.is_current(player_id, conn_id).await;
+    state.connections.unregister(player_id, conn_id).await;
+    if !superseded && !superseded_by_registry {
+        handle_disconnect(&state, player_id, current_room_id).await;
+    }
+    info!(player_id = %player_id, conn_id, "WebSocket handler exited");
 }
 
 /// Subscribe to a room and send its static `room_state` once.
@@ -166,6 +193,15 @@ async fn attach_room(
             let _ = sender.send(Message::Text(err.into())).await;
             false
         }
+    }
+}
+
+fn error_code(error: &AppError) -> u16 {
+    match error {
+        AppError::RoomNotFound(_) => 404,
+        AppError::RoomFull | AppError::PlayerAlreadyInRoom => 409,
+        AppError::Unauthorized => 403,
+        _ => 400,
     }
 }
 
@@ -200,6 +236,23 @@ async fn handle_inbound(
     match &envelope.payload {
         ClientMessage::JoinRoom { room_id } => {
             let room_id = *room_id;
+
+            // A player attached to another live room must leave it first.
+            let mut queue = MatchmakingQueue::new(state.redis.clone());
+            match queue.get_player_room(player_id).await {
+                Ok(Some(existing)) if existing != room_id => {
+                    if state.room_manager.exists(existing).await {
+                        let err = ServerMessage::error(409, "Already in a room").to_json();
+                        let _ = sender.send(Message::Text(err.into())).await;
+                        return;
+                    }
+                    // Stale key: the room is gone, clear it and continue.
+                    let _ = queue.clear_player_room(player_id).await;
+                }
+                Ok(_) => {}
+                Err(error) => warn!(player_id = %player_id, error = %error, "Room lookup failed"),
+            }
+
             let handle = match state.room_manager.get(room_id).await {
                 Ok(handle) => handle,
                 Err(_) => {
@@ -208,10 +261,16 @@ async fn handle_inbound(
                     return;
                 }
             };
-            if let Err(error) = handle.join(player_id, username.to_string()).await {
-                warn!(player_id = %player_id, error = %error, "Join room failed");
+            match handle.join(player_id, username.to_string()).await {
+                Ok(()) => {
+                    attach_room(sender, &handle, current_room_id, snapshot_rx).await;
+                }
+                Err(error) => {
+                    warn!(player_id = %player_id, error = %error, "Join room failed");
+                    let err = ServerMessage::error(error_code(&error), error.to_string()).to_json();
+                    let _ = sender.send(Message::Text(err.into())).await;
+                }
             }
-            attach_room(sender, &handle, current_room_id, snapshot_rx).await;
             return;
         }
         ClientMessage::JoinPrivateRoom { invite_code } => {
@@ -229,7 +288,7 @@ async fn handle_inbound(
                     }
                 }
                 Err(error) => {
-                    let err = ServerMessage::error(404, error.to_string()).to_json();
+                    let err = ServerMessage::error(error_code(&error), error.to_string()).to_json();
                     let _ = sender.send(Message::Text(err.into())).await;
                 }
             }

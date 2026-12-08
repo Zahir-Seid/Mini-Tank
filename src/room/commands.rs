@@ -1,19 +1,23 @@
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+use crate::error::AppError;
 use crate::game::snapshot::RoomStateDto;
 
 /// All commands the room actor can receive via its channel.
 #[derive(Debug)]
 pub enum RoomCommand {
+    /// Attach a player to a seat. The reply tells the gateway whether the
+    /// socket may attach to the room's snapshot stream.
     Join {
         player_id: Uuid,
         username: String,
+        reply: oneshot::Sender<Result<(), AppError>>,
     },
-    /// Seat a server-controlled tank (timeout filler).
-    AddBot {
+    /// Seat a server-controlled tank (timeout filler / host start).
+    /// Host-only: fill empty seats with bots and start the countdown.
+    StartRoom {
         player_id: Uuid,
-        username: String,
     },
     Input {
         player_id: Uuid,

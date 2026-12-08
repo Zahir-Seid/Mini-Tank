@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::time::Duration;
 
 use tokio::time::interval;
@@ -34,15 +33,10 @@ fn required_players(state: &AppState, spec: ModeSpec) -> usize {
         .unwrap_or(spec.players)
 }
 
-/// Create a room, seat the players, and optionally fill the empty slots with
-/// bots (used by the timeout filler).
-async fn start_room(
-    state: &AppState,
-    spec: ModeSpec,
-    players: &[Uuid],
-    names: &HashMap<Uuid, String>,
-    fill_with_bots: bool,
-) -> AppResult<FormedMatch> {
+/// Create a room and reserve one seat per queued player. Seats are claimed
+/// when each player sends `join_room`; unclaimed seats become bots after the
+/// claim timeout.
+async fn start_room(state: &AppState, spec: ModeSpec, players: &[Uuid]) -> AppResult<FormedMatch> {
     let required = required_players(state, spec);
     let room_id = Uuid::new_v4();
 
@@ -53,6 +47,8 @@ async fn start_room(
         max_players: required,
         powerups_enabled: true,
         invite_code: None,
+        host_id: None,
+        reserved: players.to_vec(),
     };
 
     let handle = spawn_room(
@@ -60,24 +56,9 @@ async fn start_room(
         state.config.clone(),
         state.room_manager.clone(),
         state.redis.clone(),
+        state.connections.clone(),
     );
-    state.room_manager.register(handle.clone()).await;
-
-    for player_id in players {
-        let username = names
-            .get(player_id)
-            .cloned()
-            .unwrap_or_else(|| player_id.to_string());
-        handle.join(*player_id, username).await?;
-    }
-
-    if fill_with_bots {
-        for slot in players.len()..required {
-            handle
-                .add_bot(Uuid::new_v4(), format!("Bot {}", slot + 1))
-                .await?;
-        }
-    }
+    state.room_manager.register(handle).await;
 
     let mut queue = MatchmakingQueue::new(state.redis.clone());
     for player_id in players {
@@ -100,7 +81,6 @@ async fn start_room(
         room_id = %room_id,
         players = ?players,
         mode = %spec.key,
-        bots = fill_with_bots,
         "Match room created"
     );
 
@@ -121,11 +101,20 @@ pub async fn join_queue(
     let required = required_players(state, spec);
     let mut queue = MatchmakingQueue::new(state.redis.clone());
 
+    // One room at a time: reject a live assignment, clear a stale key.
+    if let Some(room_id) = queue.get_player_room(player_id).await? {
+        if state.room_manager.exists(room_id).await {
+            return Err(AppError::PlayerAlreadyInRoom);
+        }
+        queue.clear_player_room(player_id).await?;
+    }
+
     queue.enqueue(mode_key, player_id, username).await?;
 
     if let Some(players) = queue.try_pop_group(mode_key, required).await? {
-        let names = queue.take_usernames(mode_key, &players).await?;
-        let formed = start_room(state, spec, &players, &names, false).await?;
+        // Names are removed from Redis; the room learns them on claim.
+        let _names = queue.take_usernames(mode_key, &players).await?;
+        let formed = start_room(state, spec, &players).await?;
         return Ok(JoinOutcome {
             queued: true,
             match_found: Some(formed),
@@ -203,6 +192,8 @@ pub async fn create_private_room(
         max_players: required,
         powerups_enabled: true,
         invite_code: Some(code.clone()),
+        host_id: Some(host_id),
+        reserved: Vec::new(),
     };
 
     let handle = spawn_room(
@@ -210,6 +201,7 @@ pub async fn create_private_room(
         state.config.clone(),
         state.room_manager.clone(),
         state.redis.clone(),
+        state.connections.clone(),
     );
     state.room_manager.register(handle.clone()).await;
     handle.join(host_id, host_name.to_string()).await?;
@@ -256,8 +248,8 @@ async fn fill_timed_out_mode(state: &AppState, mode_key: &str) -> AppResult<()> 
         return Ok(());
     }
 
-    let names = queue.take_usernames(mode_key, &players).await?;
-    start_room(state, spec, &players, &names, true).await?;
+    let _names = queue.take_usernames(mode_key, &players).await?;
+    start_room(state, spec, &players).await?;
     Ok(())
 }
 

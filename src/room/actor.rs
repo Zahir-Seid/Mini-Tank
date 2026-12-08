@@ -2,23 +2,34 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use redis::aio::ConnectionManager;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::{Duration, interval};
 use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::config::Config;
+use crate::error::AppError;
 use crate::game::bot::{BotBrain, nearest_target};
 use crate::game::map::GameMap;
 use crate::game::math::Vec2;
+use crate::game::phase::GamePhase;
 use crate::game::player::{Controller, Input, Player, PlayerStatus};
 use crate::game::rng::SplitMix64;
 use crate::game::state::{GameMode, GameState};
 use crate::ws::messages::{PROTOCOL_VERSION, ServerMessage};
+use crate::ws::registry::ConnectionRegistry;
 
 use super::commands::RoomCommand;
 use super::handle::RoomHandle;
 use super::manager::RoomManager;
+use super::reservations::{ReservationTick, Reservations};
+
+/// How long a matchmaking seat stays reserved for its player.
+const SEAT_CLAIM_TIMEOUT_SECS: u64 = 15;
+/// Shut a room down when nobody is subscribed to its snapshots.
+const IDLE_SHUTDOWN_SECS: u64 = 30;
+/// Keep a finished match alive for rematch votes this long.
+const MATCH_OVER_SHUTDOWN_SECS: u64 = 60;
 
 #[derive(Debug, Clone)]
 pub struct RoomConfig {
@@ -29,6 +40,10 @@ pub struct RoomConfig {
     pub powerups_enabled: bool,
     /// Set for private rooms so cleanup can delete `invite:{code}`.
     pub invite_code: Option<String>,
+    /// Private-room host, allowed to start before the room is full.
+    pub host_id: Option<Uuid>,
+    /// Matchmaking seats waiting to be claimed via `join_room`.
+    pub reserved: Vec<Uuid>,
 }
 
 struct DisconnectTimer {
@@ -43,11 +58,15 @@ pub struct RoomActor {
     rx: mpsc::Receiver<RoomCommand>,
     room_manager: RoomManager,
     redis: ConnectionManager,
+    connections: ConnectionRegistry,
     disconnect_timers: Vec<DisconnectTimer>,
+    reservations: Reservations,
     rematch_votes: HashSet<Uuid>,
     had_humans: bool,
-    /// Phase of the previous tick, to emit `round_over` / `match_over` once.
-    last_phase: crate::game::phase::GamePhase,
+    idle_ticks: u32,
+    match_over_ticks: u32,
+    /// Phase of the previous tick, to emit `match_over` once.
+    last_phase: GamePhase,
     broadcast_tx: broadcast::Sender<String>,
 }
 
@@ -58,6 +77,7 @@ impl RoomActor {
         rx: mpsc::Receiver<RoomCommand>,
         room_manager: RoomManager,
         redis: ConnectionManager,
+        connections: ConnectionRegistry,
         broadcast_tx: broadcast::Sender<String>,
     ) -> Self {
         let map = GameMap::by_id(config.map_id)
@@ -73,6 +93,9 @@ impl RoomActor {
             GameState::with_powerups(config.mode, map, tuning, seed, config.powerups_enabled);
         let last_phase = state.phase.clone();
 
+        let claim_ticks = (app_config.tick_rate_hz * SEAT_CLAIM_TIMEOUT_SECS) as u32;
+        let reservations = Reservations::new(&config.reserved, claim_ticks);
+
         Self {
             config,
             app_config,
@@ -80,9 +103,13 @@ impl RoomActor {
             rx,
             room_manager,
             redis,
+            connections,
             disconnect_timers: Vec::new(),
+            reservations,
             rematch_votes: HashSet::new(),
             had_humans: false,
+            idle_ticks: 0,
+            match_over_ticks: 0,
             last_phase,
             broadcast_tx,
         }
@@ -122,11 +149,9 @@ impl RoomActor {
             RoomCommand::Join {
                 player_id,
                 username,
-            } => self.handle_join(player_id, username),
-            RoomCommand::AddBot {
-                player_id,
-                username,
-            } => self.handle_add_bot(player_id, username),
+                reply,
+            } => self.handle_join(player_id, username, reply),
+            RoomCommand::StartRoom { player_id } => self.handle_start_room(player_id),
             RoomCommand::Input {
                 player_id,
                 button,
@@ -147,28 +172,52 @@ impl RoomActor {
         }
     }
 
-    fn handle_join(&mut self, player_id: Uuid, username: String) {
+    fn handle_join(
+        &mut self,
+        player_id: Uuid,
+        username: String,
+        reply: oneshot::Sender<Result<(), AppError>>,
+    ) {
         if self.state.get_player_mut(player_id).is_some() {
             self.handle_reconnect(player_id);
+            let _ = reply.send(Ok(()));
+            return;
+        }
+
+        let reserved = self.reservations.claim(player_id);
+        // Matchmaking rooms only accept the players whose seats they reserved.
+        // Private rooms are joined through their invite code.
+        if self.config.invite_code.is_none() && self.config.host_id.is_none() && !reserved {
+            let _ = reply.send(Err(AppError::Unauthorized));
             return;
         }
         if self.state.players.len() >= self.config.max_players {
-            warn!(player_id = %player_id, "Room full, rejecting join");
+            let _ = reply.send(Err(AppError::RoomFull));
             return;
         }
 
         self.seat_player(player_id, username, Controller::Human);
         self.had_humans = true;
+        let _ = reply.send(Ok(()));
     }
 
-    fn handle_add_bot(&mut self, player_id: Uuid, username: String) {
-        if self.state.get_player_mut(player_id).is_some() {
+    /// Host-only early start: fill every empty seat with a bot, then run the
+    /// countdown. Auto-start when the room is full is handled by `seat_player`.
+    fn handle_start_room(&mut self, player_id: Uuid) {
+        if self.config.host_id != Some(player_id) {
             return;
         }
-        if self.state.players.len() >= self.config.max_players {
+        if !self.state.phase.is_waiting() {
             return;
         }
-        self.seat_player(player_id, username, Controller::Bot);
+        while self.state.players.len() < self.config.max_players {
+            let bot_id = Uuid::new_v4();
+            let name = format!("Bot {}", self.state.players.len() + 1);
+            self.seat_player(bot_id, name, Controller::Bot);
+        }
+        // Minimum two tanks: with one host and max_players >= 2 the loop above
+        // already added at least one bot.
+        self.state.start_countdown();
     }
 
     fn seat_player(&mut self, player_id: Uuid, username: String, controller: Controller) {
@@ -270,10 +319,7 @@ impl RoomActor {
     }
 
     fn handle_rematch(&mut self, player_id: Uuid) {
-        if !matches!(
-            self.state.phase,
-            crate::game::phase::GamePhase::MatchOver { .. }
-        ) {
+        if !matches!(self.state.phase, GamePhase::MatchOver { .. }) {
             return;
         }
         self.rematch_votes.insert(player_id);
@@ -291,6 +337,7 @@ impl RoomActor {
         if humans.iter().all(|id| self.rematch_votes.contains(id)) {
             self.rematch_votes.clear();
             self.state.reset_match();
+            self.match_over_ticks = 0;
             info!(room_id = %self.config.room_id, "Rematch started");
         }
     }
@@ -316,6 +363,9 @@ impl RoomActor {
         self.tick_bots();
         self.state.step();
         self.tick_disconnect_timers();
+        if self.tick_reservations() {
+            return true;
+        }
         self.broadcast_phase_transition();
         self.broadcast_snapshot();
 
@@ -331,6 +381,9 @@ impl RoomActor {
             "room_tick"
         );
 
+        if self.idle_timed_out() {
+            return true;
+        }
         self.should_cleanup()
     }
 
@@ -382,6 +435,55 @@ impl RoomActor {
         }
     }
 
+    /// Claim window for matchmaking seats. Unclaimed seats become bots; if no
+    /// human claimed anything, the room shuts down.
+    fn tick_reservations(&mut self) -> bool {
+        match self.reservations.tick() {
+            ReservationTick::Expired(players) => {
+                if !self.had_humans {
+                    warn!(
+                        room_id = %self.config.room_id,
+                        "No reserved seat was claimed - shutting down"
+                    );
+                    return true;
+                }
+                for _ in players {
+                    if self.state.players.len() >= self.config.max_players {
+                        break;
+                    }
+                    let bot_id = Uuid::new_v4();
+                    let name = format!("Bot {}", self.state.players.len() + 1);
+                    self.seat_player(bot_id, name, Controller::Bot);
+                }
+                false
+            }
+            ReservationTick::Pending | ReservationTick::Idle => false,
+        }
+    }
+
+    fn idle_timed_out(&mut self) -> bool {
+        if self.broadcast_tx.receiver_count() == 0 {
+            self.idle_ticks = self.idle_ticks.saturating_add(1);
+        } else {
+            self.idle_ticks = 0;
+        }
+
+        let tick_rate = self.app_config.tick_rate_hz.max(1) as u32;
+        if self.idle_ticks >= tick_rate * IDLE_SHUTDOWN_SECS as u32 {
+            warn!(room_id = %self.config.room_id, "Room idle - shutting down");
+            return true;
+        }
+
+        if matches!(self.state.phase, GamePhase::MatchOver { .. }) {
+            self.match_over_ticks = self.match_over_ticks.saturating_add(1);
+            if self.match_over_ticks >= tick_rate * MATCH_OVER_SHUTDOWN_SECS as u32 {
+                warn!(room_id = %self.config.room_id, "Match over timeout - shutting down");
+                return true;
+            }
+        }
+        false
+    }
+
     /// Cleanup when every human is gone. Match-over rooms stay alive so the
     /// remaining humans can vote for a rematch.
     fn should_cleanup(&self) -> bool {
@@ -407,10 +509,10 @@ impl RoomActor {
             return;
         }
         match &current {
-            crate::game::phase::GamePhase::RoundOver { winner, .. } => {
+            GamePhase::RoundOver { winner, .. } => {
                 self.broadcast(ServerMessage::RoundOver { winner: *winner });
             }
-            crate::game::phase::GamePhase::MatchOver { winner } => {
+            GamePhase::MatchOver { winner } => {
                 self.broadcast(ServerMessage::MatchOver { winner: *winner });
             }
             _ => {}
@@ -445,6 +547,14 @@ impl RoomActor {
     async fn cleanup(&self) {
         self.room_manager.remove(self.config.room_id).await;
 
+        // Close the outbound side of every seated player's connection.
+        for player in &self.state.players {
+            self.connections
+                .send(player.id, &ServerMessage::GameOver { winner_team: None })
+                .await;
+            self.connections.remove(player.id).await;
+        }
+
         let mut queue = crate::matchmaking::queue::MatchmakingQueue::new(self.redis.clone());
         for player in &self.state.players {
             let _ = queue.clear_player_room(player.id).await;
@@ -477,6 +587,7 @@ pub fn spawn_room(
     app_config: Arc<Config>,
     room_manager: RoomManager,
     redis: ConnectionManager,
+    connections: ConnectionRegistry,
 ) -> RoomHandle {
     let (cmd_tx, cmd_rx) = mpsc::channel(256);
     let (broadcast_tx, _broadcast_rx) = broadcast::channel(64);
@@ -488,6 +599,7 @@ pub fn spawn_room(
         cmd_rx,
         room_manager,
         redis,
+        connections,
         broadcast_tx,
     );
     tokio::spawn(actor.run());
