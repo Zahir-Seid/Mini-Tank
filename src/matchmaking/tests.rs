@@ -12,10 +12,11 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::jwt::JwtService;
 use crate::config::Config;
+use crate::error::AppError;
 use crate::matchmaking::queue::MatchmakingQueue;
 use crate::matchmaking::service;
 use crate::room::manager::RoomManager;
-use crate::ws::registry::ConnectionRegistry;
+use crate::ws::registry::{ConnectionRegistry, Outbound};
 
 async fn test_state() -> Option<AppState> {
     let config = Arc::new(Config {
@@ -84,8 +85,8 @@ async fn two_ws_clients_get_match_found_then_snapshots() {
 
     let (alice_tx, mut alice_rx) = mpsc::channel(64);
     let (bob_tx, mut bob_rx) = mpsc::channel(64);
-    state.connections.register(alice, alice_tx).await;
-    state.connections.register(bob, bob_tx).await;
+    state.connections.register(alice, 1, alice_tx).await;
+    state.connections.register(bob, 2, bob_tx).await;
 
     // First player queues and waits.
     let first = service::join_queue(&state, alice, "alice", mode)
@@ -106,10 +107,13 @@ async fn two_ws_clients_get_match_found_then_snapshots() {
 
     // Both connections receive `match_found` over the registry.
     for rx in [&mut alice_rx, &mut bob_rx] {
-        let json = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        let outbound = tokio::time::timeout(Duration::from_secs(2), rx.recv())
             .await
             .expect("match_found within 2s")
             .expect("channel open");
+        let Outbound::Json(json) = outbound else {
+            panic!("expected a JSON push");
+        };
         assert_eq!(message_type(&json), "match_found", "got {json}");
     }
 
@@ -128,11 +132,63 @@ async fn two_ws_clients_get_match_found_then_snapshots() {
 
     let _ = handle.room_state().await.expect("room state available");
 
+    // The seat is reserved, not seated: the player claims it via join.
+    let state_before = handle.room_state().await.expect("room state");
+    assert!(state_before.players.is_empty());
+    handle
+        .join(alice, "alice".to_string())
+        .await
+        .expect("alice claims her reserved seat");
+    let state_after = handle.room_state().await.expect("room state");
+    assert_eq!(state_after.players.len(), 1);
+    assert_eq!(state_after.players[0].id, alice);
+
     // Cleanup.
     clear_queue(&state, mode).await;
     let _ = handle.shutdown().await;
     let mut queue = MatchmakingQueue::new(state.redis.clone());
     let _ = queue.clear_player_room(alice).await;
     let _ = queue.clear_player_room(bob).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+#[tokio::test]
+async fn join_queue_rejects_a_player_already_in_a_live_room() {
+    let Some(state) = test_state().await else {
+        eprintln!("skipping: Redis unavailable");
+        return;
+    };
+
+    let mode = "classic_2";
+    clear_queue(&state, mode).await;
+
+    let host = Uuid::new_v4();
+    let (room_id, _code) = service::create_private_room(&state, host, "host", mode, 1)
+        .await
+        .expect("private room created");
+
+    let error = service::join_queue(&state, host, "host", mode)
+        .await
+        .expect_err("a player in a live room must not queue");
+    assert!(matches!(error, AppError::PlayerAlreadyInRoom));
+
+    // A stale mapping is ignored and cleared.
+    let stale_player = Uuid::new_v4();
+    let mut queue = MatchmakingQueue::new(state.redis.clone());
+    queue
+        .set_player_room(stale_player, Uuid::new_v4())
+        .await
+        .expect("stale mapping");
+    service::join_queue(&state, stale_player, "stale", mode)
+        .await
+        .expect("stale room key must not block queueing");
+
+    // Cleanup.
+    if let Ok(handle) = state.room_manager.get(room_id).await {
+        let _ = handle.shutdown().await;
+    }
+    queue.clear_player_room(host).await.ok();
+    queue.clear_player_room(stale_player).await.ok();
+    clear_queue(&state, mode).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
