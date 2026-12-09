@@ -26,17 +26,46 @@ cargo run
 The server listens on `http://127.0.0.1:3000`:
 
 - WebSocket: `ws://127.0.0.1:3000/ws?ticket=<one-time ticket>` (mint it via `POST /auth/ws-ticket`)
-- Swagger UI: `http://127.0.0.1:3000/swagger-ui`
+- Swagger UI: `http://127.0.0.1:3000/swagger-ui` (only when `ENABLE_SWAGGER=true`)
 - OpenAPI JSON: `http://127.0.0.1:3000/api-docs/openapi.json`
 
 ## Docker
 
 ```bash
+# Both secrets are required; compose refuses to start without them.
+export JWT_SECRET=$(openssl rand -hex 32)
+export REDIS_PASSWORD=$(openssl rand -hex 32)
+
 docker compose up --build
 ```
 
-This starts Redis and the app on port 3000. Set `JWT_SECRET` in the
-environment (or a `.env` next to `docker-compose.yml`).
+This starts a password-protected Redis that is **not** published to the host,
+and the app on port 3000. The image runs as an unprivileged user.
+
+## Security and deployment
+
+The server is locked down by default:
+
+- `JWT_SECRET` is required. Release builds refuse to start unless it is at
+  least 32 characters and different from the `.env.example` value.
+- Redis should run with `requirepass` and must not be exposed publicly. Set
+  `REDIS_URL=redis://:<password>@host:6379`.
+- CORS is an allowlist. `CORS_ORIGINS=https://a.example,https://b.example`
+  enables those origins; leave it empty for same-origin only.
+- Swagger UI is off in release builds. Set `ENABLE_SWAGGER=true` to expose it.
+- `TRUSTED_PROXY=true` makes the server read the client IP from
+  `X-Forwarded-For`; only enable it behind your own reverse proxy.
+- Requests without a bearer token return `401`; WebSocket upgrades without a
+  ticket return `401`.
+- Client-facing errors are generic; infrastructure details are logged
+  server-side.
+- Abuse limits (per connection and per IP/player) and the `MAX_ROOMS` cap are
+  documented in [docs/protocol.md](docs/protocol.md).
+
+Dependency advisories are checked in CI with `cargo audit`
+(`.github/workflows/ci.yml`). The only ignores are the `zip` advisories pulled
+in as a build-time dependency of `utoipa-swagger-ui` to unpack vendored Swagger
+UI assets; no `zip` code ships in the server binary.
 
 ## Get a token
 

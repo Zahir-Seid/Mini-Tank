@@ -114,7 +114,8 @@ per player.
 ### `rematch`
 
 Vote to restart the match after `match_over`. The match restarts when every
-human in the room has voted.
+human in the room has voted. A vote outside `match_over` receives an `error`
+with code `409`.
 
 ```json
 { "v": 2, "type": "rematch" }
@@ -123,8 +124,9 @@ human in the room has voted.
 ### `start_room`
 
 Host-only early start for a private room. The host fills every empty seat with a
-bot (at least two tanks in total) and starts the countdown. Ignored for
-non-hosts.
+bot (at least two tanks in total) and starts the countdown. A non-host receives
+an `error` with code `403`; a call outside the waiting phase, or a second call,
+receives `409`.
 
 ```json
 { "v": 2, "type": "start_room" }
@@ -133,6 +135,7 @@ non-hosts.
 ### `chat_message`
 
 Send a chat message to the current room. Content is truncated to 200 characters.
+Only seated players may chat; anyone else receives an `error` with code `409`.
 
 ```json
 { "v": 2, "type": "chat_message", "content": "gg" }
@@ -428,3 +431,20 @@ Usernames are 3–20 characters: ASCII letters, digits, `_` and `-`.
 `ConnectionRegistry` (player id → outbound channel) is local to one server
 instance; a multi-instance deployment replaces that push with Redis pub/sub and
 keeps the keys above as the source of truth.
+
+## 9. Deployment and authentication responses
+
+- Protected HTTP endpoints require `Authorization: Bearer <JWT>`. A missing,
+  malformed, expired or invalid token returns `401`; an authenticated player
+  attempting a forbidden action returns `403`.
+- `GET /ws` requires a ticket. A missing/empty ticket or an already-redeemed
+  one returns `401`.
+- CORS is an explicit allowlist from `CORS_ORIGINS` (comma-separated). Empty
+  means no cross-origin browser access.
+- Swagger UI and the OpenAPI document are served only when `ENABLE_SWAGGER=true`
+  (default: on in debug builds, off in release).
+- Redis is expected to be private and password-protected. `player:{id}:state`
+  and the queue keys are the only cross-instance state.
+- Error responses are `{ "error": "<generic message>", "code": <status> }` for
+  HTTP and `{ "type": "error", "code": <status>, "message": "..." }` over WS.
+  Internal details (Redis/serialization) are logged, never sent to clients.
