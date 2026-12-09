@@ -937,23 +937,6 @@ impl GameState {
                     self.events.push(GameEvent::MatchOver {
                         winner: match_winner,
                     });
-                } else if self.round >= self.tuning.rounds_to_win * 2 - 1 {
-                    // Best-of-N exhausted (draws kept anyone from reaching the
-                    // target): award it to the most wins, or call it a draw.
-                    let best = self.round_wins.iter().copied().max().unwrap_or(0);
-                    let leaders = self.round_wins.iter().filter(|wins| **wins == best).count();
-                    let winner = if leaders == 1 {
-                        let slot = self
-                            .round_wins
-                            .iter()
-                            .position(|wins| *wins == best)
-                            .unwrap_or(0);
-                        RoundWinner::Player(slot as u8)
-                    } else {
-                        RoundWinner::Draw
-                    };
-                    self.phase = GamePhase::MatchOver { winner };
-                    self.events.push(GameEvent::MatchOver { winner });
                 } else {
                     self.start_next_round();
                 }

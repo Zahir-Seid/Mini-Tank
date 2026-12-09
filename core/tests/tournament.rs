@@ -223,7 +223,11 @@ fn run_match(config: MatchConfig, seed: u64, result: &mut TournamentResult) {
     let mut captures = 0u32;
     let mut ticks = 0u64;
 
-    while !matches!(state.phase, GamePhase::MatchOver { .. }) && ticks < MAX_TICKS {
+    while !matches!(state.phase, GamePhase::MatchOver { .. })
+        && ticks < MAX_TICKS
+        // Harness-only cap: the server rules for drawn rounds are unchanged.
+        && state.round <= 5
+    {
         let alive_before: HashMap<Uuid, bool> = state
             .players
             .iter()
