@@ -45,7 +45,10 @@ impl ConnectionRegistry {
     /// for the same player receives [`Outbound::Superseded`] and is replaced.
     pub async fn register(&self, player_id: Uuid, conn_id: u64, tx: mpsc::Sender<Outbound>) {
         let mut inner = self.inner.write().await;
-        if let Some(old) = inner.get(&player_id) {
+        if let Some(old) = inner.remove(&player_id) {
+            // If the old socket is too backed up to take the notice, dropping
+            // its sender closes the channel; its handler exits on the next
+            // receive without touching the room.
             let _ = old.tx.try_send(Outbound::Superseded);
         }
         inner.insert(player_id, Connection { conn_id, tx });
@@ -84,7 +87,9 @@ impl ConnectionRegistry {
             .get(&player_id)
             .map(|conn| conn.tx.clone());
         if let Some(tx) = tx {
-            let _ = tx.send(Outbound::Json(message.to_json())).await;
+            // A stalled client must never block the room actor or the
+            // matchmaking timeout task; drop the push instead.
+            let _ = tx.try_send(Outbound::Json(message.to_json()));
         }
     }
 
@@ -102,6 +107,8 @@ impl ConnectionRegistry {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     #[tokio::test]
@@ -145,5 +152,63 @@ mod tests {
 
         registry.unregister(player, 7).await;
         assert!(!registry.is_connected(player).await);
+    }
+
+    #[tokio::test]
+    async fn full_outbound_channel_does_not_block_sends() {
+        let registry = ConnectionRegistry::new();
+        let player = Uuid::from_u128(3);
+        let (tx, mut rx) = mpsc::channel(1);
+        registry.register(player, 1, tx).await;
+
+        // Fill the one-slot queue.
+        registry
+            .send(player, &ServerMessage::error(400, "first"))
+            .await;
+
+        // A second push must be dropped, never awaited: a stalled client may
+        // not block the room actor or the matchmaking task.
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            registry.send(player, &ServerMessage::error(400, "dropped")),
+        )
+        .await
+        .expect("send must not wait for capacity");
+
+        match rx.recv().await {
+            Some(Outbound::Json(json)) => {
+                assert!(json.contains("first"));
+                assert!(!json.contains("dropped"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        registry.unregister(player, 1).await;
+        assert!(
+            rx.recv().await.is_none(),
+            "nothing was queued after fill and the sender is gone"
+        );
+    }
+
+    #[tokio::test]
+    async fn superseded_push_failure_drops_the_old_sender() {
+        let registry = ConnectionRegistry::new();
+        let player = Uuid::from_u128(4);
+        let (old_tx, mut old_rx) = mpsc::channel(1);
+
+        // Make the supersede notice impossible to enqueue.
+        old_tx
+            .try_send(Outbound::Json("occupied".into()))
+            .expect("fill old channel");
+        registry.register(player, 1, old_tx).await;
+
+        let (new_tx, _new_rx) = mpsc::channel(1);
+        registry.register(player, 2, new_tx).await;
+
+        assert!(matches!(old_rx.recv().await, Some(Outbound::Json(_))));
+        assert!(
+            old_rx.recv().await.is_none(),
+            "the replaced sender must be dropped"
+        );
     }
 }
