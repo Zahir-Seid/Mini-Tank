@@ -38,6 +38,11 @@ impl Reservations {
         }
     }
 
+    /// Seats still waiting for their human to claim them.
+    pub fn pending(&self) -> usize {
+        self.entries.len()
+    }
+
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()

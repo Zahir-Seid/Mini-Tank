@@ -538,3 +538,83 @@ async fn room_actions_reject_bad_actor_or_phase() {
     let _ = handle.shutdown().await;
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
+
+/// A matchmaking timeout starts the match even when the queue is short; the
+/// empty seats must become bots instead of waiting forever for players.
+#[tokio::test]
+async fn timed_out_queue_fills_the_room_with_bots() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let Some(state) = test_state().await else {
+        eprintln!("skipping: Redis unavailable");
+        return;
+    };
+
+    let _queue_guard = crate::test_support::QUEUE_LOCK.lock().await;
+
+    let mode = "classic_4";
+    clear_queue(&state, mode).await;
+
+    let player = Uuid::new_v4();
+    service::join_queue(&state, player, "solo", mode)
+        .await
+        .expect("player queues");
+
+    // Pretend the player has waited past MATCHMAKING_TIMEOUT_SECS.
+    let mut redis = state.redis.clone();
+    let old = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        .saturating_sub(3600);
+    // `since` is a hash: player id -> waiting since (seconds).
+    redis::cmd("HSET")
+        .arg(format!("matchmaking:{mode}:since"))
+        .arg(player.to_string())
+        .arg(old.to_string())
+        .query_async::<()>(&mut redis)
+        .await
+        .expect("rewind wait timestamp");
+
+    service::fill_timed_out_mode(&state, mode)
+        .await
+        .expect("timeout fill");
+
+    let mut queue = MatchmakingQueue::new(state.redis.clone());
+    let value = queue
+        .get_player_state(player)
+        .await
+        .expect("state readable")
+        .expect("room assignment");
+    let Some(PlayerState::Room(room_id)) = PlayerState::parse(&value) else {
+        panic!("not assigned to a room: {value}");
+    };
+
+    let handle = state.room_manager.get(room_id).await.expect("room handle");
+    let dto = handle.room_state().await.expect("room state");
+    let max = state.config.max_players_classic_4;
+    assert_eq!(
+        dto.players.len(),
+        max - 1,
+        "every unreserved seat must be a bot, the human keeps their reservation"
+    );
+    assert!(
+        dto.players.iter().all(|p| p.username.starts_with("Bot")),
+        "only bots are seated before the human claims"
+    );
+
+    // The human can still claim their seat.
+    handle
+        .join(player, "solo".to_string())
+        .await
+        .expect("claim the reserved seat");
+    let dto = handle.room_state().await.expect("room state");
+    assert_eq!(dto.players.len(), max);
+
+    let _ = handle.shutdown().await;
+    let _ = queue
+        .release_player_state(player, &PlayerState::in_room(room_id))
+        .await;
+    clear_queue(&state, mode).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}

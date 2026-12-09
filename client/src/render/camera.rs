@@ -61,6 +61,19 @@ mod tests {
     }
 
     #[test]
+    fn orientation_is_y_down_clockwise_positive() {
+        use minitank_core::sim::math::forward;
+
+        // rotation 0 faces down (positive y is down on screen).
+        let down = forward(0.0);
+        assert!(down.x.abs() < 1e-6 && (down.y - 1.0).abs() < 1e-6);
+
+        // +90 degrees is clockwise on screen: down turns toward the left.
+        let quarter = forward(90.0);
+        assert!(quarter.x < -0.9 && quarter.y.abs() < 1e-6, "{quarter:?}");
+    }
+
+    #[test]
     fn maps_world_points_into_the_view() {
         let camera = Camera::new(1280.0, 720.0);
         assert_eq!(camera.point(0.0, 0.0), (0.0, 0.0));

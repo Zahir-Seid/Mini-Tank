@@ -772,6 +772,32 @@ mod tests {
     }
 
     #[test]
+    fn tap_within_one_frame_fires_with_button_up() {
+        let mut state = logged_in();
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(fixture("server_room_state.json")),
+                bytes: 100,
+            }),
+        );
+
+        // Press and release inside one frame: one edge, button already up.
+        let tap = ButtonState {
+            down: false,
+            press_edges: 1,
+        };
+        let effects = reduce(&mut state, Action::FixedTick { button: tap });
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Send(ClientMessage::Input {
+                button: false,
+                press_seq: 1
+            })]
+        ));
+    }
+
+    #[test]
     fn press_seq_is_monotonic_across_matches() {
         let mut state = logged_in();
         reduce(

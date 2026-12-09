@@ -29,6 +29,10 @@ pub enum RoomCommand {
         conn_id: u64,
         reply: oneshot::Sender<Result<bool, AppError>>,
     },
+    /// Fill seats not held by a pending human reservation with bots and
+    /// start the countdown if the room is full. Used after a matchmaking
+    /// timeout, when fewer humans are waiting than the mode requires.
+    FillBotSeats,
     /// Seat a server-controlled tank (timeout filler / host start).
     /// Host-only: fill empty seats with bots and start the countdown.
     StartRoom {

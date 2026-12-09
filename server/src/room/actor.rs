@@ -178,6 +178,7 @@ impl RoomActor {
                 conn_id,
                 reply,
             } => self.handle_claim_seat(player_id, username, conn_id, reply),
+            RoomCommand::FillBotSeats => self.handle_fill_bot_seats(),
             RoomCommand::StartRoom { player_id, reply } => self.handle_start_room(player_id, reply),
             RoomCommand::Input {
                 player_id,
@@ -295,6 +296,23 @@ impl RoomActor {
         self.seat_player(player_id, username, Controller::Human);
         self.had_humans = true;
         let _ = reply.send(Ok(true));
+    }
+
+    /// Fill seats that no human reservation holds with bots, then start the
+    /// countdown once the room is full. Called after a matchmaking timeout.
+    fn handle_fill_bot_seats(&mut self) {
+        if !self.state.phase.is_waiting() {
+            return;
+        }
+        let reserved = self.reservations.pending();
+        while self.state.players.len() + reserved < self.config.max_players {
+            let bot_id = Uuid::new_v4();
+            let name = format!("Bot {}", self.state.players.len() + 1);
+            self.seat_player(bot_id, name, Controller::Bot);
+        }
+        if self.state.players.len() >= self.config.max_players {
+            self.state.start_countdown();
+        }
     }
 
     /// Host-only early start: fill every empty seat with a bot, then run the

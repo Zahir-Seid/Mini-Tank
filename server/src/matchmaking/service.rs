@@ -382,7 +382,7 @@ pub async fn join_private_room(
     Ok(room_id)
 }
 
-async fn fill_timed_out_mode(state: &AppState, mode_key: &str) -> AppResult<()> {
+pub(crate) async fn fill_timed_out_mode(state: &AppState, mode_key: &str) -> AppResult<()> {
     let spec = modes::spec(mode_key)?;
     let required = required_players(state, spec);
     let timeout = state.config.matchmaking_timeout_secs;
@@ -396,7 +396,12 @@ async fn fill_timed_out_mode(state: &AppState, mode_key: &str) -> AppResult<()> 
     }
 
     let _names = queue.take_usernames(mode_key, &players).await?;
-    start_room(state, spec, &players).await?;
+    let formed = start_room(state, spec, &players).await?;
+    // Fewer humans than seats: the timeout started the match anyway, so fill
+    // the unreserved seats with bots (reserved humans keep their chance).
+    if let Ok(handle) = state.room_manager.get(formed.room_id).await {
+        let _ = handle.fill_bot_seats().await;
+    }
     Ok(())
 }
 

@@ -26,6 +26,7 @@ struct Client {
     joined: bool,
     room_state: bool,
     snapshots: u32,
+    reconnect: bool,
     press_seq: u32,
     button: bool,
 }
@@ -75,6 +76,10 @@ impl Client {
                     ServerMessage::RoomState { .. } => {
                         println!("{}: room_state", self.username);
                         self.room_state = true;
+                    }
+                    ServerMessage::PlayerReconnect { .. } => {
+                        println!("{}: player_reconnect", self.username);
+                        self.reconnect = true;
                     }
                     ServerMessage::Snapshot { .. } => self.snapshots += 1,
                     ServerMessage::Error { code, message } => {
@@ -212,6 +217,34 @@ fn two_clients_play_600_ticks() {
         "both clients must receive room_state"
     );
 
+    // Reconnect within the server's grace window. The server re-attaches from
+    // player:{id}:state, so the client must not send join_room.
+    a.close();
+    a.connected = false;
+    a.room_state = false;
+    a.reconnect = false;
+    a.ticket = None;
+    a.ticket_requested = false;
+    a.fetch_ticket();
+    assert!(
+        wait(&mut [&mut a], Duration::from_secs(10), |clients| clients[0]
+            .ticket
+            .is_some()),
+        "a new ticket after the reconnect"
+    );
+    a.connect();
+    assert!(
+        wait(&mut [&mut a], Duration::from_secs(10), |clients| clients[0]
+            .connected),
+        "the socket reconnects"
+    );
+    assert!(
+        wait(&mut [&mut a], Duration::from_secs(10), |clients| clients[0]
+            .room_state
+            && clients[0].reconnect),
+        "auto re-attach delivers room_state and player_reconnect"
+    );
+
     let started = Instant::now();
     let mut tick = 0u32;
     while a.snapshots < TICKS {
@@ -243,4 +276,88 @@ fn two_clients_play_600_ticks() {
     a.close();
     b.close();
     std::thread::sleep(Duration::from_millis(200));
+}
+
+/// The realistic first match: one player queues alone and the server's
+/// matchmaking timeout starts a room, filling the empty seats with bots.
+/// Slow (~30 s timeout); run with `--ignored`.
+#[test]
+#[ignore = "waits for MATCHMAKING_TIMEOUT_SECS"]
+fn single_client_times_out_into_a_bot_match() {
+    if std::net::TcpStream::connect("127.0.0.1:3000").is_err() {
+        eprintln!("skipping: no server on 127.0.0.1:3000");
+        return;
+    }
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_millis();
+    let mut solo = Client::new(format!("hls{}", stamp % 10_000_000));
+    solo.register();
+    assert!(
+        wait(&mut [&mut solo], Duration::from_secs(15), |clients| clients
+            [0]
+        .token
+        .is_some()),
+        "login"
+    );
+    solo.fetch_ticket();
+    assert!(
+        wait(&mut [&mut solo], Duration::from_secs(15), |clients| clients
+            [0]
+        .ticket
+        .is_some()),
+        "ticket"
+    );
+    solo.connect();
+    assert!(
+        wait(&mut [&mut solo], Duration::from_secs(15), |clients| clients
+            [0]
+        .connected),
+        "connected"
+    );
+
+    // classic_4 so a parallel classic_2 test cannot absorb this player.
+    solo.send(ClientMessage::MatchmakingJoin {
+        mode: "classic_4".to_string(),
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while solo.room.is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "timeout fill did not start a match"
+        );
+        solo.poll();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let room_id = solo.room.expect("room");
+    solo.send(ClientMessage::JoinRoom { room_id });
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut bots = 0usize;
+    let mut players = 0usize;
+    while Instant::now() < deadline {
+        for event in solo.poll() {
+            if let NetEvent::Message { message, .. } = event
+                && let ServerMessage::Snapshot { snapshot, .. } = message.as_ref()
+            {
+                players = snapshot.tanks.len();
+                bots = snapshot.tanks.iter().filter(|tank| tank.bot).count();
+                if bots > 0 {
+                    break;
+                }
+            }
+        }
+        if bots > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    println!("solo match: players={players} bots={bots}");
+    assert!(bots > 0, "empty seats must be filled with bots");
+    solo.close();
 }
