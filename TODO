@@ -1,0 +1,13 @@
+Bot work (from the last task)
+1. Aiming hypotheses not yet implemented:
+- (a) floor the aim tolerance at rot_step/2 + margin, with skill scaling only the margin,
+- (b) fire on the tick whose predicted rotation is best aligned (bullets spawn after the spin step),
+- (d) finish the skill mapping and report shots per match for skill 1.0 vs 0.2.
+2. CTF acceptance, fully encoded: a passive-dummy test (100 % captures, both maps, every spawn), "more captures than the opponent" in the 2v2 score assertion (currently only capture/timeout/hazard rates are checked), and the mirror band.
+3. CTF roles: attacker/defender assignment and "carrier ignores combat" are only partially done (role targeting exists; the rules are not tested).
+Known gaps elsewhere
+- Web runtime unverified: net bridge, storage and audio in a real browser (the wasm build compiles; plyx web output is ready).
+- Manual play unverified: Classic vs bots, 2v2 CTF with a friend, power-up round, rematch/leave UX.
+- Engine limits: no gamepad, no release-on-blur, no mute-on-background (macroquad-ply 0.4.14).
+- Slow acceptance tests are #[ignore]d (CTF 2v2 ~22 s, 100-match Classic ~46 s, 30 s solo bot match) with reasons and owners.
+If you want me to continue, the highest-value next step is the aiming work (a)/(b)/(d), since that's what the Classic regression margin still depends on.
