@@ -36,15 +36,17 @@ server replies with exactly one `room_state`, then a `snapshot` every tick.
 { "v": 2, "type": "join_room", "room_id": "6f9c…" }
 ```
 
-If the player is not already seated, the room seats them (subject to capacity).
-If they are already seated, this acts as a reconnect.
+This only attaches an existing seat (reconnect) or a seat reserved for the
+player by matchmaking. New players of a private room must use
+`join_private_room` with the invite code; `join_room` alone never seats a
+stranger.
 
 The server replies with `room_state` only when the seat was accepted. Errors:
 
-- `409` when `player:{id}:room` points at another live room (leave it first).
+- `409` when `player:{id}:state` points at another live room (leave it first).
 - `404` when the room no longer exists.
 - `409` when the room is full.
-- `403` when a matchmaking room was not reserved for this player.
+- `403` when there is no seat or reservation for this player.
 
 ### `input`
 
@@ -101,11 +103,13 @@ Join a private room by invite code. The server seats the player and sends
 `room_state` directly (same as `join_room`).
 
 ```json
-{ "v": 2, "type": "join_private_room", "invite_code": "K7QM2P" }
+{ "v": 2, "type": "join_private_room", "invite_code": "K7QM2PQB4" }
 ```
 
-Invite codes use an unambiguous alphabet (`A–Z` without `I`/`O`, and `2–9`) and
-expire after one hour.
+Invite codes are 8 characters from an unambiguous alphabet (`A–Z` without
+`I`/`O`, and `2–9`) and expire after one hour. Joining a private room leaves
+any matchmaking queue. Failed code attempts are limited to 5 per 10 minutes
+per player.
 
 ### `rematch`
 
@@ -277,7 +281,7 @@ no human claims a seat shuts down.
 Response to `create_private_room`.
 
 ```json
-{ "type": "room_created", "room_id": "…", "invite_code": "K7QM2P" }
+{ "type": "room_created", "room_id": "…", "invite_code": "K7QM2PQB4" }
 ```
 
 ### `chat_message`
@@ -390,9 +394,9 @@ waiting group is started and the remaining slots are filled with bots.
    dies, and resetting the round does not clear its disconnected state (only a
    reconnect does).
 3. On reconnect with a valid ticket (minted from the JWT), the server looks up
-   `player:{id}:room`. If
-   the room still exists it re-attaches the socket, sends `room_state` then
-   `player_reconnect`, and the tank is human-controlled again.
+   `player:{id}:state`. If it points at a live room, the server re-attaches the
+   socket, sends `room_state` then `player_reconnect`, and the tank is
+   human-controlled again.
 4. If the grace timer expires first, the tank becomes bot-controlled (still
    alive) and the player keeps their slot.
 
@@ -402,13 +406,25 @@ Redis is the source of truth for queue membership and room assignment:
 
 - `matchmaking:{mode}` — FIFO list of player ids.
 - `matchmaking:{mode}:since` / `:names` — wait timestamps and usernames.
-- `player:{id}:room` — current room, TTL 1 hour.
+- `player:{id}:state` — the one assignment per player: `queued:<mode>` or
+  `room:<id>`, TTL 1 hour. Acquired with `SET NX`; released on leave,
+  disconnect from the queue, and room cleanup.
+- `rate:{bucket}` — fixed-window counters (`auth:<ip>`, `queue:<player>`,
+  `private:<player>`, `invite-fail:<player>`).
 - `room:{id}:players` — roster set, TTL 1 hour.
 - `invite:{code}` — invite code → room id, TTL 1 hour.
 - `ws:ticket:{ticket}` — ticket → player identity JSON, TTL 30 s. Redeemed
   atomically with a GET+DEL Lua script, so a ticket works exactly once.
 
 Queue pops use a Lua script so "pop N if at least N are waiting" is atomic.
+
+Abuse limits: 60 WS messages/s per connection (burst 20), 64 KiB WS messages,
+16 KiB frames, 16 KiB auth bodies. Per IP/player: 10 auth requests/min,
+10 queue joins/min, 5 private rooms/min, 5 failed invite codes per 10 min.
+Exceeding a limit returns `429` (`error` over WS) and sustained WS flooding
+closes the connection. At `MAX_ROOMS` capacity, room creation returns `503`.
+
+Usernames are 3–20 characters: ASCII letters, digits, `_` and `-`.
 `ConnectionRegistry` (player id → outbound channel) is local to one server
 instance; a multi-instance deployment replaces that push with Redis pub/sub and
 keeps the keys above as the source of truth.
