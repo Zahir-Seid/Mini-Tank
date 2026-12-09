@@ -27,17 +27,25 @@ fn main() {
 
     let mut spike = Spike::new(SERVER_URL, now());
     let mut max_update_ms: f64 = 0.0;
+    let mut printed = 0usize;
     while !spike.done {
         let update_started = std::time::Instant::now();
         spike.update(now(), server.as_mut());
         max_update_ms = max_update_ms.max(update_started.elapsed().as_secs_f64() * 1000.0);
+        // Stream new lines so an external watcher can follow the flow.
+        for line in &spike.log[printed..] {
+            println!("{line}");
+        }
+        printed = spike.log.len();
         std::thread::sleep(std::time::Duration::from_millis(5));
         if spike.elapsed() > 120.0 {
             break;
         }
     }
 
-    println!("{}", spike.log.join("\n"));
+    for line in &spike.log[printed..] {
+        println!("{line}");
+    }
     println!("\n{}", spike.summary());
     println!("max update {max_update_ms:.2} ms");
     if spike.failed || !spike.done {

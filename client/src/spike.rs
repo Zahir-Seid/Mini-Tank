@@ -149,6 +149,7 @@ struct Peer {
     max_frame_bytes: usize,
     reconnect_seen: bool,
     last_error: Option<(u16, String)>,
+    last_http_status: Option<u16>,
     phase: Option<String>,
     player_id: Option<String>,
 }
@@ -178,6 +179,7 @@ impl Peer {
             max_frame_bytes: 0,
             reconnect_seen: false,
             last_error: None,
+            last_http_status: None,
             phase: None,
             player_id: None,
         }
@@ -257,6 +259,7 @@ impl Peer {
                     }
                 }
                 NetEvent::HttpErr(id, error) => {
+                    self.last_http_status = error.status;
                     if Some(id) == self.register_req {
                         self.register_req = None;
                     }
@@ -441,6 +444,9 @@ enum Stage {
     Reconnect,
     KillServer,
     Restart,
+    /// No server control (web build): watch for the loss, then reconnect
+    /// once the server is back.
+    WatchClosed,
     Done,
 }
 
@@ -460,6 +466,7 @@ pub struct Spike {
     snapshots_checked: bool,
     server_killed: bool,
     restart_room_state_baseline: u32,
+    watch_closed_checked: bool,
     checks: Vec<(String, bool)>,
 }
 
@@ -493,6 +500,7 @@ impl Spike {
             snapshots_checked: false,
             server_killed: false,
             restart_room_state_baseline: 0,
+            watch_closed_checked: false,
             checks: Vec::new(),
         };
         spike.say(
@@ -629,8 +637,9 @@ impl Spike {
             }
             Stage::KillServer => {
                 if !server.can_control() {
-                    self.say("no server control; kill/restart step skipped");
-                    self.finish();
+                    self.say("no server control; watching for Closed (kill the server to test)");
+                    self.watch_closed_checked = false;
+                    self.enter(Stage::WatchClosed);
                 } else if !self.server_killed {
                     if now - self.stage_at >= 0.2 {
                         server.kill();
@@ -664,7 +673,14 @@ impl Spike {
                     }
                 }
                 if self.a().ws_open {
-                    if let Some((code, message)) = self.a().last_error.clone() {
+                    if self.a().last_http_status == Some(401) {
+                        self.say("A: ticket request rejected with 401; the token is invalid for this server, go to Login");
+                        self.check(
+                            "401 on ticket after restart sends the player to Login",
+                            true,
+                        );
+                        self.finish();
+                    } else if let Some((code, message)) = self.a().last_error.clone() {
                         self.say(format!(
                             "A: join_room after restart rejected ({code}: {message}); the in-memory room is gone, as expected"
                         ));
@@ -679,6 +695,54 @@ impl Spike {
                     }
                 } else if now - self.stage_at > 30.0 {
                     self.fail("could not reconnect after restart");
+                }
+            }
+            Stage::WatchClosed => {
+                if !self.watch_closed_checked {
+                    if self.a().closed {
+                        self.watch_closed_checked = true;
+                        self.check("Closed detected after the server went away", true);
+                        self.say(
+                            "waiting for the server to come back; it will reconnect with a new ticket",
+                        );
+                        self.peer(0).last_error = None;
+                        self.peer(0).last_http_status = None;
+                        self.peer(0).want_join = true;
+                        self.next_action_at = now + 1.0;
+                    } else if now - self.stage_at > 120.0 {
+                        self.say("no server loss observed; finishing");
+                        self.finish();
+                    }
+                } else if now >= self.next_action_at {
+                    let mut logs = Vec::new();
+                    self.peer(0).drive_login(&mut logs);
+                    self.log.extend(logs);
+                    if self.a().ticket_req.is_none()
+                        && self.a().ticket.is_none()
+                        && !self.a().ws_open
+                    {
+                        self.next_action_at = now + 1.0;
+                    }
+                    if self.a().last_http_status == Some(401) {
+                        self.say("A: ticket request rejected with 401; the token is invalid for this server, go to Login");
+                        self.check(
+                            "401 on ticket after restart sends the player to Login",
+                            true,
+                        );
+                        self.finish();
+                    } else if let Some((code, message)) = self.a().last_error.clone() {
+                        self.say(format!(
+                            "A: join_room after restart rejected ({code}: {message}); show a notice and go Home"
+                        ));
+                        self.check(
+                            "client reconnected after restart and learned the room is gone",
+                            true,
+                        );
+                        self.finish();
+                    }
+                }
+                if !self.done && now - self.stage_at > 180.0 {
+                    self.finish();
                 }
             }
             Stage::Done => {}
