@@ -27,11 +27,17 @@ pub fn test_config() -> Arc<Config> {
         matchmaking_timeout_secs: 30,
         trusted_proxy: false,
         max_rooms: 1000,
+        cors_origins: Vec::new(),
+        enable_swagger: false,
     })
 }
 
 pub async fn test_state() -> Option<AppState> {
-    let config = test_config();
+    test_state_with((*test_config()).clone()).await
+}
+
+pub async fn test_state_with(config: Config) -> Option<AppState> {
+    let config = Arc::new(config);
     let client = redis::Client::open(config.redis_url.clone()).ok()?;
     let redis = redis::aio::ConnectionManager::new(client).await.ok()?;
 

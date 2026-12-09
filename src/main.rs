@@ -1,8 +1,9 @@
 use anyhow::Result;
 use axum::Router;
+use axum::http::HeaderValue;
 use std::sync::Arc;
 use tokio::net::TcpListener;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 use tracing::info;
 use utoipa::OpenApi;
@@ -90,26 +91,48 @@ struct ApiDoc;
 // Router — each module owns its own routes, we merge them here
 // ------------------------------------------------------------
 fn build_router(state: AppState) -> Router {
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
+    // CORS is an explicit allowlist: an empty list means same-origin only.
+    let cors = if state.config.cors_origins.is_empty() {
+        CorsLayer::new().allow_methods(Any).allow_headers(Any)
+    } else {
+        let origins: Vec<HeaderValue> = state
+            .config
+            .cors_origins
+            .iter()
+            .filter_map(|origin| match HeaderValue::from_str(origin) {
+                Ok(value) => Some(value),
+                Err(error) => {
+                    tracing::warn!(origin = %origin, error = %error, "Ignoring invalid CORS origin");
+                    None
+                }
+            })
+            .collect();
+        CorsLayer::new()
+            .allow_origin(AllowOrigin::list(origins))
+            .allow_methods(Any)
+            .allow_headers(Any)
+    };
 
-    // Protected routes — require valid JWT
-    let protected = Router::new()
-        .nest("/matchmaking", matchmaking::routes(state.clone()))
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            auth::middleware::require_auth,
-        ));
+    // Protected routes — require valid JWT. Layer the nested router before
+    // merging so the auth middleware does not wrap the app-wide 404 fallback.
+    let protected = matchmaking::routes(state.clone()).layer(axum::middleware::from_fn_with_state(
+        state.clone(),
+        auth::middleware::require_auth,
+    ));
 
-    Router::new()
-        .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()))
+    let mut router = Router::new()
         // Public routes
         .nest("/auth", auth::routes(state.clone()))
         .route("/ws", axum::routing::get(ws_handler))
         // Protected routes
-        .merge(protected)
+        .nest("/matchmaking", protected);
+
+    if state.config.enable_swagger {
+        router = router
+            .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", ApiDoc::openapi()));
+    }
+
+    router
         .layer(cors)
         // Log only method + path: query strings can carry one-time WS tickets.
         .layer(
@@ -131,6 +154,7 @@ fn build_router(state: AppState) -> Router {
 async fn main() -> Result<()> {
     // Load config
     let config = Arc::new(Config::from_env()?);
+    config.validate()?;
 
     // Init tracing
     tracing_subscriber::fmt()
@@ -168,7 +192,9 @@ async fn main() -> Result<()> {
     let addr = format!("{}:{}", config.host, config.port);
     let listener = TcpListener::bind(&addr).await?;
     info!("Server listening on http://{}", addr);
-    info!("Swagger UI at http://{}/swagger-ui", addr);
+    if config.enable_swagger {
+        info!("Swagger UI at http://{}/swagger-ui", addr);
+    }
 
     axum::serve(
         listener,
@@ -177,4 +203,112 @@ async fn main() -> Result<()> {
     .await?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::Service;
+
+    async fn state_with<F>(apply: F) -> Option<AppState>
+    where
+        F: FnOnce(&mut Config),
+    {
+        let mut state = crate::test_support::test_state().await?;
+        let mut config = (*state.config).clone();
+        apply(&mut config);
+        state.config = Arc::new(config);
+        Some(state)
+    }
+
+    fn options(origin: &str, uri: &str) -> Request<Body> {
+        Request::builder()
+            .method("OPTIONS")
+            .uri(uri)
+            .header("origin", origin)
+            .header("access-control-request-method", "POST")
+            .body(Body::empty())
+            .expect("request")
+    }
+
+    #[tokio::test]
+    async fn cors_allowlist_is_enforced() {
+        let Some(state) = state_with(|config| {
+            config.cors_origins = vec!["https://game.example".into()];
+        })
+        .await
+        else {
+            eprintln!("skipping: Redis unavailable");
+            return;
+        };
+
+        let mut app = build_router(state);
+        let response = app
+            .call(options("https://game.example", "/auth/login"))
+            .await
+            .expect("response");
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|value| value.to_str().ok()),
+            Some("https://game.example")
+        );
+    }
+
+    #[tokio::test]
+    async fn cors_is_same_origin_by_default() {
+        let Some(state) = state_with(|_| {}).await else {
+            eprintln!("skipping: Redis unavailable");
+            return;
+        };
+
+        let mut app = build_router(state);
+        let response = app
+            .call(options("https://evil.example", "/auth/login"))
+            .await
+            .expect("response");
+        assert!(
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn swagger_is_opt_in() {
+        let Some(disabled) = state_with(|config| config.enable_swagger = false).await else {
+            eprintln!("skipping: Redis unavailable");
+            return;
+        };
+        let mut app = build_router(disabled.clone());
+        let response = app
+            .call(
+                Request::builder()
+                    .uri("/swagger-ui")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        let Some(enabled) = state_with(|config| config.enable_swagger = true).await else {
+            return;
+        };
+        let mut app = build_router(enabled);
+        let response = app
+            .call(
+                Request::builder()
+                    .uri("/swagger-ui")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_ne!(response.status(), StatusCode::NOT_FOUND);
+    }
 }
