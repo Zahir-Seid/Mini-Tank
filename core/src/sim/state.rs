@@ -313,18 +313,17 @@ impl GameState {
 
     fn move_tanks(&mut self, releases: &[usize]) {
         let tuning = self.tuning.clone();
-        let n = self.players.len();
 
-        for i in 0..n {
-            if !self.players[i].is_alive() {
+        for player in self.players.iter_mut() {
+            if !player.is_alive() {
                 continue;
             }
-            let speed = if self.players[i].carrying_flag.is_some() {
+            let speed = if player.carrying_flag.is_some() {
                 tuning.flag_speed_factor
             } else {
                 1.0
             };
-            self.players[i].step_movement(&tuning, speed);
+            player.step_movement(&tuning, speed);
         }
 
         // Release flips spin after the idle rotation of this tick.
@@ -334,10 +333,10 @@ impl GameState {
             }
         }
 
-        for i in 0..n {
-            if self.players[i].is_alive() {
-                let v = self.players[i].velocity;
-                self.players[i].position += v;
+        for player in self.players.iter_mut() {
+            if player.is_alive() {
+                let v = player.velocity;
+                player.position += v;
             }
         }
 
