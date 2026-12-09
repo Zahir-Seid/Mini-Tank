@@ -1,0 +1,133 @@
+{
+  "type": "snapshot",
+  "v": 2,
+  "snapshot": {
+    "tick": 42,
+    "phase": {
+      "countdown": {
+        "ticks_remaining": 90
+      }
+    },
+    "round": 2,
+    "tanks": [
+      {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "color_slot": 0,
+        "team": 0,
+        "position": {
+          "x": 10.0,
+          "y": 20.0
+        },
+        "rotation_deg": 90.0,
+        "velocity": {
+          "x": 1.5,
+          "y": -0.5
+        },
+        "alive": true,
+        "disconnected": false,
+        "bot": false,
+        "shield": true,
+        "rapid_fire": false,
+        "multi_shot": false,
+        "carrying_flag": null,
+        "kills": 0,
+        "deaths": 0,
+        "ack_seq": 7
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000002",
+        "color_slot": 1,
+        "team": 1,
+        "position": {
+          "x": 1140.0,
+          "y": 300.0
+        },
+        "rotation_deg": 0.0,
+        "velocity": {
+          "x": 0.0,
+          "y": 0.0
+        },
+        "alive": true,
+        "disconnected": false,
+        "bot": false,
+        "shield": false,
+        "rapid_fire": false,
+        "multi_shot": false,
+        "carrying_flag": 0,
+        "kills": 0,
+        "deaths": 0,
+        "ack_seq": 0
+      }
+    ],
+    "bullets": [],
+    "powerups": [
+      {
+        "id": 13,
+        "kind": "shield",
+        "position": {
+          "x": 640.0,
+          "y": 360.0
+        },
+        "active": true
+      },
+      {
+        "id": 14,
+        "kind": "shield",
+        "position": {
+          "x": 480.0,
+          "y": 140.0
+        },
+        "active": true
+      },
+      {
+        "id": 15,
+        "kind": "shield",
+        "position": {
+          "x": 800.0,
+          "y": 140.0
+        },
+        "active": true
+      }
+    ],
+    "flags": [
+      {
+        "team": 0,
+        "status": "at_base",
+        "position": {
+          "x": 100.0,
+          "y": 360.0
+        }
+      },
+      {
+        "team": 1,
+        "status": "at_base",
+        "position": {
+          "x": 1180.0,
+          "y": 360.0
+        }
+      }
+    ],
+    "scores": {
+      "round_wins": [
+        1,
+        0,
+        0,
+        0
+      ],
+      "captures": [
+        0,
+        1
+      ],
+      "ctf_ticks": 120
+    },
+    "events": [
+      {
+        "type": "bullet_hit",
+        "position": {
+          "x": 1.0,
+          "y": 2.0
+        }
+      }
+    ]
+  }
+}

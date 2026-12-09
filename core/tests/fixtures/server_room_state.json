@@ -1,0 +1,333 @@
+{
+  "type": "room_state",
+  "v": 2,
+  "state": {
+    "room_id": "00000000-0000-0000-0000-000000000063",
+    "mode": "ctf",
+    "map": {
+      "id": 4,
+      "name": "Twin Bridges",
+      "ctf": true,
+      "width": 1280.0,
+      "height": 720.0,
+      "spawns_by_slot": [
+        {
+          "x": 160.0,
+          "y": 160.0
+        },
+        {
+          "x": 160.0,
+          "y": 560.0
+        },
+        {
+          "x": 1120.0,
+          "y": 160.0
+        },
+        {
+          "x": 1120.0,
+          "y": 560.0
+        }
+      ],
+      "team_spawns": [
+        {
+          "x": 140.0,
+          "y": 300.0
+        },
+        {
+          "x": 140.0,
+          "y": 360.0
+        },
+        {
+          "x": 140.0,
+          "y": 420.0
+        },
+        {
+          "x": 1140.0,
+          "y": 300.0
+        },
+        {
+          "x": 1140.0,
+          "y": 360.0
+        },
+        {
+          "x": 1140.0,
+          "y": 420.0
+        }
+      ],
+      "flag_bases": [
+        {
+          "x": 100.0,
+          "y": 360.0
+        },
+        {
+          "x": 1180.0,
+          "y": 360.0
+        }
+      ],
+      "powerup_spots": [
+        {
+          "x": 640.0,
+          "y": 360.0
+        },
+        {
+          "x": 480.0,
+          "y": 140.0
+        },
+        {
+          "x": 800.0,
+          "y": 140.0
+        }
+      ],
+      "obstacles": [
+        {
+          "id": 0,
+          "kind": "wall",
+          "position": {
+            "x": 400.0,
+            "y": 360.0
+          },
+          "shape": {
+            "box": {
+              "half": {
+                "x": 18.0,
+                "y": 200.0
+              }
+            }
+          },
+          "hits_remaining": 0
+        },
+        {
+          "id": 0,
+          "kind": "wall",
+          "position": {
+            "x": 880.0,
+            "y": 360.0
+          },
+          "shape": {
+            "box": {
+              "half": {
+                "x": 18.0,
+                "y": 200.0
+              }
+            }
+          },
+          "hits_remaining": 0
+        },
+        {
+          "id": 0,
+          "kind": "wall",
+          "position": {
+            "x": 640.0,
+            "y": 200.0
+          },
+          "shape": {
+            "box": {
+              "half": {
+                "x": 120.0,
+                "y": 18.0
+              }
+            }
+          },
+          "hits_remaining": 0
+        },
+        {
+          "id": 0,
+          "kind": "wall",
+          "position": {
+            "x": 640.0,
+            "y": 520.0
+          },
+          "shape": {
+            "box": {
+              "half": {
+                "x": 120.0,
+                "y": 18.0
+              }
+            }
+          },
+          "hits_remaining": 0
+        },
+        {
+          "id": 0,
+          "kind": "pillar",
+          "position": {
+            "x": 300.0,
+            "y": 180.0
+          },
+          "shape": {
+            "circle": {
+              "radius": 30.0
+            }
+          },
+          "hits_remaining": 0
+        },
+        {
+          "id": 0,
+          "kind": "pillar",
+          "position": {
+            "x": 980.0,
+            "y": 180.0
+          },
+          "shape": {
+            "circle": {
+              "radius": 30.0
+            }
+          },
+          "hits_remaining": 0
+        },
+        {
+          "id": 0,
+          "kind": "pillar",
+          "position": {
+            "x": 300.0,
+            "y": 540.0
+          },
+          "shape": {
+            "circle": {
+              "radius": 30.0
+            }
+          },
+          "hits_remaining": 0
+        },
+        {
+          "id": 0,
+          "kind": "pillar",
+          "position": {
+            "x": 980.0,
+            "y": 540.0
+          },
+          "shape": {
+            "circle": {
+              "radius": 30.0
+            }
+          },
+          "hits_remaining": 0
+        },
+        {
+          "id": 0,
+          "kind": "crate",
+          "position": {
+            "x": 640.0,
+            "y": 300.0
+          },
+          "shape": {
+            "box": {
+              "half": {
+                "x": 26.0,
+                "y": 26.0
+              }
+            }
+          },
+          "hits_remaining": 0
+        },
+        {
+          "id": 0,
+          "kind": "crate",
+          "position": {
+            "x": 640.0,
+            "y": 420.0
+          },
+          "shape": {
+            "box": {
+              "half": {
+                "x": 26.0,
+                "y": 26.0
+              }
+            }
+          },
+          "hits_remaining": 0
+        },
+        {
+          "id": 0,
+          "kind": "hazard",
+          "position": {
+            "x": 640.0,
+            "y": 100.0
+          },
+          "shape": {
+            "circle": {
+              "radius": 24.0
+            }
+          },
+          "hits_remaining": 0
+        },
+        {
+          "id": 0,
+          "kind": "hazard",
+          "position": {
+            "x": 640.0,
+            "y": 620.0
+          },
+          "shape": {
+            "circle": {
+              "radius": 24.0
+            }
+          },
+          "hits_remaining": 0
+        }
+      ]
+    },
+    "players": [
+      {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "username": "a",
+        "color_slot": 0,
+        "team": 0
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000002",
+        "username": "b",
+        "color_slot": 1,
+        "team": 1
+      }
+    ],
+    "tuning": {
+      "tick_rate_hz": 30,
+      "color_slots": 4,
+      "tank_radius": 22.0,
+      "rot_step_deg": 7.0,
+      "accel": 0.88,
+      "damping": 0.857,
+      "input_timeout_ticks": 10,
+      "fire_cooldown": 6,
+      "rapid_fire_cooldown": 2,
+      "muzzle_offset": 24.0,
+      "bullet_speed": 20.0,
+      "bullet_radius": 3.0,
+      "bullet_lifetime_ticks": 120,
+      "bullet_owner_immunity_ticks": 3,
+      "bullet_substeps": 4,
+      "shield_max_ticks": 300,
+      "rapid_ticks": 240,
+      "multi_ticks": 240,
+      "multishot_spread_deg": 12.0,
+      "powerup_respawn_min_ticks": 300,
+      "powerup_respawn_max_ticks": 600,
+      "powerup_pickup_radius": 20.0,
+      "ctf_respawn_ticks": 120,
+      "ctf_spawn_shield_ticks": 60,
+      "flag_return_ticks": 300,
+      "ctf_captures_to_win": 3,
+      "ctf_time_limit_ticks": 9000,
+      "flag_pickup_radius": 24.0,
+      "flag_capture_radius": 32.0,
+      "flag_speed_factor": 0.9,
+      "rounds_to_win": 3,
+      "countdown_ticks": 150,
+      "round_over_ticks": 90,
+      "crate_hits": 3,
+      "crates_destructible": true,
+      "collision_iterations": 2,
+      "bot": {
+        "skill": 0.6,
+        "aim_tolerance_deg": 6.0,
+        "aim_tolerance_skill_deg": 18.0,
+        "fire_chance": 0.25,
+        "approach_distance": 120.0,
+        "approach_tolerance_factor": 2.0,
+        "approach_chance": 0.6,
+        "hazard_lookahead": 60.0
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "v": 2,
+  "type": "create_private_room",
+  "mode": "ctf_2v2",
+  "map_id": 4
+}
