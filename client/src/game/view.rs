@@ -65,7 +65,17 @@ impl MatchView {
 
         // Events are applied exactly once, even if this snapshot is dropped
         // from the ring before it is ever rendered.
+        let previous_bullets: std::collections::HashSet<u32> = self
+            .snapshots
+            .back()
+            .map(|snap| snap.bullets.iter().map(|bullet| bullet.id).collect())
+            .unwrap_or_default();
         self.fx.apply(snapshot.tick, &snapshot.events);
+        for bullet in &snapshot.bullets {
+            if !previous_bullets.contains(&bullet.id) {
+                self.fx.muzzle(snapshot.tick, bullet.position);
+            }
+        }
 
         let position = self
             .snapshots
@@ -94,6 +104,46 @@ impl MatchView {
         let gap = target - self.render_tick;
         self.render_tick += gap * 0.1;
         self.render_tick = self.render_tick.max(0.0);
+    }
+
+    /// Add a player announced by `player_joined`.
+    pub fn add_player(&mut self, id: uuid::Uuid, username: String) {
+        if self.room.players.iter().any(|player| player.id == id) {
+            return;
+        }
+        let color_slot = (0..self.room.tuning.color_slots)
+            .find(|slot| {
+                !self
+                    .room
+                    .players
+                    .iter()
+                    .any(|player| player.color_slot == *slot)
+            })
+            .unwrap_or(self.room.players.len() as u8);
+        self.room
+            .players
+            .push(minitank_core::protocol::snapshot::PlayerInfoDto {
+                id,
+                username,
+                color_slot,
+                team: None,
+            });
+    }
+
+    /// Remove a player announced by `player_left`.
+    pub fn remove_player(&mut self, id: uuid::Uuid) {
+        self.room.players.retain(|player| player.id != id);
+    }
+
+    /// A reconnected socket is already in the roster; snapshots carry the
+    /// authoritative `disconnected` flag, so nothing else to do here.
+    pub fn mark_reconnected(&mut self, _id: uuid::Uuid) {}
+
+    /// The interpolated tank for `id` at the current render tick.
+    pub fn tank_at(&self, id: uuid::Uuid) -> Option<super::interp::TankView> {
+        super::interp::tanks_at(&self.snapshots, self.render_tick)
+            .into_iter()
+            .find(|tank| tank.id == id)
     }
 
     /// How many ticks of interpolation buffer are in use.

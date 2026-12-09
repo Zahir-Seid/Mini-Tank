@@ -71,6 +71,8 @@ async fn main() {
     };
 
     // F3 toggles the overlay; the env var enables it at startup for smoke runs.
+    let mut audio = minitank_client::audio::AudioEngine::load().await;
+
     let mut app = AppState {
         debug_overlay: std::env::var("MINITANK_DEBUG").is_ok(),
         ..Default::default()
@@ -78,9 +80,16 @@ async fn main() {
     let mut net = NetClient::new(SERVER_URL);
     let mut mapper = InputMapper::default();
 
-    // Boot: restore a saved session if storage works.
+    // Boot: restore a saved session and settings if storage works.
     let boot = match &storage {
-        Some(storage) => reduce(&mut app, Action::StorageLoaded(storage.load_token().await)),
+        Some(storage) => {
+            let mut effects = reduce(&mut app, Action::StorageLoaded(storage.load_token().await));
+            effects.extend(reduce(
+                &mut app,
+                Action::SettingsLoaded(storage.load_settings().await),
+            ));
+            effects
+        }
         None => reduce(
             &mut app,
             Action::StorageUnavailable("could not open app storage".to_string()),
@@ -103,11 +112,29 @@ async fn main() {
 
         let mut actions: Vec<Action> = Vec::new();
 
-        if is_key_pressed(KeyCode::F3) {
-            actions.push(Action::ToggleDebug);
-        }
-        if is_key_pressed(KeyCode::Escape) {
-            actions.push(Action::TogglePause);
+        // Rebinding captures the next key and nothing else.
+        if app.settings.rebinding {
+            if let Some(key) = get_last_key_pressed() {
+                actions.push(Action::KeyCaptured(format!("{key:?}")));
+            }
+        } else {
+            if is_key_pressed(KeyCode::F3) {
+                actions.push(Action::ToggleDebug);
+            }
+            if is_key_pressed(KeyCode::Escape) {
+                if app.chat.open {
+                    actions.push(Action::ToggleChat);
+                } else {
+                    actions.push(Action::TogglePause);
+                }
+            }
+            if is_key_pressed(KeyCode::Enter)
+                && app.screen.is_match_like()
+                && !app.chat.open
+                && !app.paused
+            {
+                actions.push(Action::ToggleChat);
+            }
         }
 
         // One-button input. Only while in a match; a focused text field (the
@@ -147,7 +174,7 @@ async fn main() {
             && let Some(view) = &app.match_view
         {
             let camera = Camera::new(screen_width(), screen_height());
-            world::draw(view, &camera);
+            world::draw(view, &camera, app.settings.screen_shake);
             hud::draw_hud(&app);
         }
         hud::draw_reconnecting(&app);
@@ -164,6 +191,18 @@ async fn main() {
             effects.extend(reduce(&mut app, action));
         }
         drain(effects, &mut app, &mut net, storage.as_ref()).await;
+
+        audio.set_volumes(
+            app.settings.master_volume,
+            app.settings.effects_volume,
+            app.settings.music_volume,
+        );
+        for sound in app.pending_sounds.drain(..) {
+            audio.play(sound);
+        }
+        if is_mouse_button_pressed(MouseButton::Left) {
+            audio.unlock();
+        }
 
         hud::draw_debug(&app, dt * 1000.0);
         hud::draw_toasts(&app);

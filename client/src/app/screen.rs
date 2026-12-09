@@ -5,6 +5,8 @@
 pub enum ReconnectTarget {
     Home,
     Queueing,
+    PrivateRoom,
+    Settings,
     Match,
 }
 
@@ -14,6 +16,8 @@ pub enum Screen {
     Login,
     Home,
     Queueing,
+    PrivateRoom,
+    Settings,
     Match,
     MatchOver,
     /// Overlay shown while the connection is being restored.
@@ -36,6 +40,8 @@ impl Screen {
             Screen::Login => "Login",
             Screen::Home => "Home",
             Screen::Queueing => "Queueing",
+            Screen::PrivateRoom => "PrivateRoom",
+            Screen::Settings => "Settings",
             Screen::Match => "Match",
             Screen::MatchOver => "MatchOver",
             Screen::Reconnecting { .. } => "Reconnecting",

@@ -34,6 +34,52 @@ impl InputMapper {
     }
 }
 
+/// Map a persisted key name (Rust `Debug` of macroquad's `KeyCode`) back to a
+/// key. Unknown names fall back to Space.
+pub fn key_from_name(name: &str) -> ply_engine::prelude::KeyCode {
+    use ply_engine::prelude::KeyCode;
+    match name {
+        "Enter" => KeyCode::Enter,
+        "Tab" => KeyCode::Tab,
+        "Escape" => KeyCode::Escape,
+        "LeftShift" => KeyCode::LeftShift,
+        "RightShift" => KeyCode::RightShift,
+        "LeftControl" => KeyCode::LeftControl,
+        "RightControl" => KeyCode::RightControl,
+        "Up" => KeyCode::Up,
+        "Down" => KeyCode::Down,
+        "Left" => KeyCode::Left,
+        "Right" => KeyCode::Right,
+        "A" => KeyCode::A,
+        "B" => KeyCode::B,
+        "C" => KeyCode::C,
+        "D" => KeyCode::D,
+        "E" => KeyCode::E,
+        "F" => KeyCode::F,
+        "G" => KeyCode::G,
+        "H" => KeyCode::H,
+        "I" => KeyCode::I,
+        "J" => KeyCode::J,
+        "K" => KeyCode::K,
+        "L" => KeyCode::L,
+        "M" => KeyCode::M,
+        "N" => KeyCode::N,
+        "O" => KeyCode::O,
+        "P" => KeyCode::P,
+        "Q" => KeyCode::Q,
+        "R" => KeyCode::R,
+        "S" => KeyCode::S,
+        "T" => KeyCode::T,
+        "U" => KeyCode::U,
+        "V" => KeyCode::V,
+        "W" => KeyCode::W,
+        "X" => KeyCode::X,
+        "Y" => KeyCode::Y,
+        "Z" => KeyCode::Z,
+        _ => KeyCode::Space,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

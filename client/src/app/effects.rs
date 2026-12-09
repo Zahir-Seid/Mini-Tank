@@ -47,6 +47,17 @@ pub async fn run(
                 #[cfg(not(target_arch = "wasm32"))]
                 std::process::exit(0);
             }
+            Effect::SaveSettings(json) => {
+                if let Some(storage) = storage
+                    && let Err(error) = storage.save_settings(&json).await
+                {
+                    actions.push(Action::Toast(format!("Could not save settings: {error}")));
+                }
+            }
+            Effect::CopyToClipboard(text) => {
+                ply_engine::prelude::macroquad::miniquad::window::clipboard_set(&text);
+                actions.push(Action::Toast("Invite code copied".to_string()));
+            }
             Effect::PersistToken(token) => {
                 if let Some(storage) = storage
                     && let Err(error) = storage.save_token(token.as_deref()).await

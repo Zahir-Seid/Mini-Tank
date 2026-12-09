@@ -1,6 +1,7 @@
 //! Application state, actions, the pure reducer and effect execution.
 
 pub mod action;
+pub mod chat;
 pub mod effects;
 pub mod reducer;
 pub mod screen;

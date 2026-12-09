@@ -1,6 +1,7 @@
 //! Screen-space HUD and the F3 debug overlay.
 
 use minitank_core::sim::phase::GamePhase;
+use minitank_core::sim::state::GameMode;
 use ply_engine::prelude::*;
 
 use crate::app::AppState;
@@ -22,6 +23,15 @@ pub fn draw_hud(app: &AppState) {
         .map(|(slot, wins)| format!("{}:{wins}", slot + 1))
         .collect();
     draw_text(wins.join("  "), 16.0, 28.0, 22.0, color(theme::TEXT));
+
+    // CTF captures under it.
+    if view.room.mode == GameMode::Ctf && view.scores.captures.len() >= 2 {
+        let text = format!(
+            "Red {} - {} Blue",
+            view.scores.captures[0], view.scores.captures[1]
+        );
+        draw_text(&text, 16.0, 54.0, 20.0, color(theme::TEXT_DIM));
+    }
 
     // Phase banner, top centre.
     let banner = match &view.phase {
@@ -52,6 +62,33 @@ pub fn draw_hud(app: &AppState) {
         18.0,
         color(theme::TEXT_DIM),
     );
+
+    // Buff icons with timers for the local tank.
+    if let Some(player_id) = app.session.as_ref().map(|session| session.player_id)
+        && let Some(tank) = view.tank_at(player_id)
+    {
+        let buffs = [
+            ("S", tank.shield_ticks, theme::ACCENT),
+            ("R", tank.rapid_ticks, theme::BAD),
+            ("M", tank.multi_ticks, theme::GOOD),
+        ];
+        let mut x = screen_width() / 2.0 - 90.0;
+        let y = screen_height() - 40.0;
+        for (label, ticks, tint) in buffs {
+            if ticks == 0 {
+                continue;
+            }
+            draw_rectangle(x, y, 56.0, 28.0, color(theme::PANEL));
+            draw_text(
+                format!("{label} {:.1}", ticks as f32 / 30.0),
+                x + 6.0,
+                y + 19.0,
+                16.0,
+                color(tint),
+            );
+            x += 62.0;
+        }
+    }
 }
 
 pub fn draw_debug(app: &AppState, frame_ms: f64) {
@@ -87,6 +124,10 @@ pub fn draw_debug(app: &AppState, frame_ms: f64) {
         format!(
             "press_seq: {}  button: {}",
             app.press_seq, app.last_button.down
+        ),
+        format!(
+            "fx applied: {}",
+            view.map(|view| view.fx.applied).unwrap_or(0)
         ),
     ];
     let mut y = screen_height() - 16.0 - 18.0 * lines.len() as f32;

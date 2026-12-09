@@ -2,6 +2,7 @@
 
 use minitank_core::protocol::messages::{ClientMessage, ServerMessage};
 
+use crate::audio::Sound;
 use crate::game::view::MatchView;
 use crate::net::client::NetEvent;
 use crate::net::codec::{AuthResponse, WsTicket};
@@ -9,7 +10,8 @@ use crate::net::conn::ConnState;
 
 use super::action::{Action, Effect, LoginField};
 use super::screen::{ReconnectTarget, Screen};
-use super::state::{AppState, PendingRequest, Session, Stats};
+use super::state::{AppState, PendingRequest, Session, Settings, Stats, VolumeChannel};
+use minitank_core::sim::state::GameEvent;
 
 pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
     match action {
@@ -110,8 +112,8 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
             state.lobby.practice = true;
             vec![Effect::Send(ClientMessage::CreatePrivateRoom {
-                mode: "classic_4".to_string(),
-                map_id: 1,
+                mode: state.selected_mode.clone(),
+                map_id: default_map_for(&state.selected_mode),
             })]
         }
         Action::CancelQueue => {
@@ -131,6 +133,8 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         Action::LeaveRoom => {
             state.match_view = None;
             state.lobby = Default::default();
+            state.private.invite_code = None;
+            state.chat = Default::default();
             state.paused = false;
             state.screen = Screen::Home;
             // The socket stays open: leave_room releases the seat server-side.
@@ -179,6 +183,153 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         Action::DismissToasts => {
             state.toasts.clear();
+            vec![]
+        }
+
+        Action::SelectMode(mode) => {
+            state.selected_mode = mode;
+            vec![]
+        }
+        Action::PrivateCodeChanged(code) => {
+            state.private.join_code = code;
+            vec![]
+        }
+        Action::PrivateModeChanged(mode) => {
+            state.private.map_id = default_map_for(&mode);
+            state.private.mode = mode;
+            vec![]
+        }
+        Action::PrivateMapChanged(map_id) => {
+            state.private.map_id = map_id;
+            vec![]
+        }
+        Action::OpenPrivateRoom => {
+            state.screen = Screen::PrivateRoom;
+            vec![]
+        }
+        Action::CreatePrivate => {
+            if state.session.is_none() || !state.conn.is_open() {
+                state.toast("Not connected - try again in a moment");
+                return vec![];
+            }
+            state.private.is_host = true;
+            state.lobby.in_private_lobby = true;
+            vec![Effect::Send(ClientMessage::CreatePrivateRoom {
+                mode: state.private.mode.clone(),
+                map_id: state.private.map_id,
+            })]
+        }
+        Action::JoinPrivate => {
+            let code = state.private.join_code.trim().to_uppercase();
+            if code.is_empty() {
+                return vec![];
+            }
+            if state.session.is_none() || !state.conn.is_open() {
+                state.toast("Not connected - try again in a moment");
+                return vec![];
+            }
+            state.private.is_host = false;
+            state.lobby.in_private_lobby = true;
+            vec![Effect::Send(ClientMessage::JoinPrivateRoom {
+                invite_code: code,
+            })]
+        }
+        Action::StartPrivateRoom => {
+            if !state.private.is_host {
+                return vec![];
+            }
+            state.lobby.in_private_lobby = false;
+            state.screen = Screen::Match;
+            vec![Effect::Send(ClientMessage::StartRoom)]
+        }
+        Action::CopyInviteCode => match &state.private.invite_code {
+            Some(code) => vec![Effect::CopyToClipboard(code.clone())],
+            None => vec![],
+        },
+        Action::ToggleChat => {
+            state.chat.open = !state.chat.open;
+            vec![]
+        }
+        Action::ChatChanged(text) => {
+            state.chat.input = text;
+            vec![]
+        }
+        Action::SendChat => {
+            let content = state.chat.input.trim().to_string();
+            if content.is_empty() {
+                return vec![];
+            }
+            state.chat.input.clear();
+            vec![Effect::Send(ClientMessage::ChatMessage { content })]
+        }
+        Action::SettingsLoaded(raw) => {
+            if let Some(raw) = raw
+                && let Some(settings) = Settings::from_json(&raw)
+            {
+                state.debug_overlay = settings.debug_overlay;
+                state.settings = settings;
+            }
+            vec![]
+        }
+        Action::OpenSettings => {
+            state.screen = Screen::Settings;
+            vec![]
+        }
+        Action::CloseSettings => {
+            state.screen = Screen::Home;
+            vec![]
+        }
+        Action::CycleVolume(channel) => {
+            match channel {
+                VolumeChannel::Master => {
+                    state.settings.master_volume = Settings::cycle(state.settings.master_volume)
+                }
+                VolumeChannel::Effects => {
+                    state.settings.effects_volume = Settings::cycle(state.settings.effects_volume)
+                }
+                VolumeChannel::Music => {
+                    state.settings.music_volume = Settings::cycle(state.settings.music_volume)
+                }
+            }
+            vec![Effect::SaveSettings(state.settings.to_json())]
+        }
+        Action::ToggleScreenShake => {
+            state.settings.screen_shake = !state.settings.screen_shake;
+            vec![Effect::SaveSettings(state.settings.to_json())]
+        }
+        Action::ToggleDebugSetting => {
+            state.settings.debug_overlay = !state.settings.debug_overlay;
+            state.debug_overlay = state.settings.debug_overlay;
+            vec![Effect::SaveSettings(state.settings.to_json())]
+        }
+        Action::BeginRebind => {
+            state.settings.rebinding = true;
+            vec![]
+        }
+        Action::KeyCaptured(name) => {
+            state.settings.button_key = name;
+            state.settings.rebinding = false;
+            vec![Effect::SaveSettings(state.settings.to_json())]
+        }
+        Action::PlayerJoined {
+            player_id,
+            username,
+        } => {
+            if let Some(view) = &mut state.match_view {
+                view.add_player(player_id, username);
+            }
+            vec![]
+        }
+        Action::PlayerLeft { player_id } => {
+            if let Some(view) = &mut state.match_view {
+                view.remove_player(player_id);
+            }
+            vec![]
+        }
+        Action::PlayerReconnect { player_id } => {
+            if let Some(view) = &mut state.match_view {
+                view.mark_reconnected(player_id);
+            }
             vec![]
         }
 
@@ -332,7 +483,11 @@ fn reduce_server(state: &mut AppState, message: ServerMessage, bytes: usize) -> 
             state.match_view = Some(MatchView::new(room));
             state.stats = Stats::default();
             state.reconnect_deadline = None;
-            state.screen = Screen::Match;
+            state.screen = if state.lobby.in_private_lobby {
+                Screen::PrivateRoom
+            } else {
+                Screen::Match
+            };
             if state.lobby.practice {
                 state.lobby.practice = false;
                 state.lobby.practice_match = true;
@@ -344,6 +499,23 @@ fn reduce_server(state: &mut AppState, message: ServerMessage, bytes: usize) -> 
             }
         }
         ServerMessage::Snapshot { snapshot, .. } => {
+            let previous_bullets: std::collections::HashSet<u32> = state
+                .match_view
+                .as_ref()
+                .and_then(|view| view.snapshots.back())
+                .map(|snap| snap.bullets.iter().map(|bullet| bullet.id).collect())
+                .unwrap_or_default();
+            if snapshot
+                .bullets
+                .iter()
+                .any(|bullet| !previous_bullets.contains(&bullet.id))
+            {
+                state.pending_sounds.push(Sound::Shot);
+            }
+            state
+                .pending_sounds
+                .extend(sounds_for_events(&snapshot.events));
+
             if let Some(view) = &mut state.match_view
                 && view.push(snapshot, bytes)
             {
@@ -381,12 +553,69 @@ fn reduce_server(state: &mut AppState, message: ServerMessage, bytes: usize) -> 
             state.screen = Screen::Home;
             vec![]
         }
-        ServerMessage::RoomCreated { .. }
-        | ServerMessage::PlayerJoined { .. }
-        | ServerMessage::PlayerLeft { .. }
-        | ServerMessage::PlayerReconnect { .. }
-        | ServerMessage::ChatMessage { .. } => vec![],
+        ServerMessage::RoomCreated {
+            room_id,
+            invite_code,
+        } => {
+            if state.lobby.practice {
+                return vec![];
+            }
+            state.private.invite_code = Some(invite_code);
+            state.private.is_host = true;
+            state.lobby.room_id = Some(room_id);
+            state.screen = Screen::PrivateRoom;
+            vec![]
+        }
+        ServerMessage::PlayerJoined {
+            player_id,
+            username,
+        } => {
+            if let Some(view) = &mut state.match_view {
+                view.add_player(player_id, username);
+            }
+            vec![]
+        }
+        ServerMessage::PlayerLeft { player_id } => {
+            if let Some(view) = &mut state.match_view {
+                view.remove_player(player_id);
+            }
+            vec![]
+        }
+        ServerMessage::PlayerReconnect { player_id } => {
+            if let Some(view) = &mut state.match_view {
+                view.mark_reconnected(player_id);
+            }
+            vec![]
+        }
+        ServerMessage::ChatMessage {
+            username, content, ..
+        } => {
+            let content = super::chat::escape_chat(&content);
+            state.chat.push(username, content);
+            vec![]
+        }
     }
+}
+
+fn default_map_for(mode: &str) -> u8 {
+    if mode.starts_with("ctf") { 4 } else { 1 }
+}
+
+fn sounds_for_events(events: &[GameEvent]) -> Vec<Sound> {
+    events
+        .iter()
+        .map(|event| match event {
+            GameEvent::TankDestroyed { .. } => Sound::Explosion,
+            GameEvent::BulletHit { .. } | GameEvent::ShieldAbsorbed { .. } => Sound::Hit,
+            GameEvent::PowerupPicked { .. } => Sound::Pickup,
+            GameEvent::FlagPicked { .. }
+            | GameEvent::FlagDropped { .. }
+            | GameEvent::FlagReturned { .. }
+            | GameEvent::FlagCaptured { .. } => Sound::Flag,
+            GameEvent::RoundOver { .. } => Sound::RoundOver,
+            GameEvent::MatchOver { .. } => Sound::MatchOver,
+        })
+        .collect()
 }
 
 fn reduce_server_error(state: &mut AppState, code: u16, message: &str) -> Vec<Effect> {
@@ -1012,5 +1241,141 @@ mod tests {
         }
         assert_eq!(state.toasts.len(), 4);
         assert_eq!(state.toasts.last().unwrap(), "t9");
+    }
+
+    #[test]
+    fn private_room_create_start_flow() {
+        let mut state = logged_in();
+        reduce(&mut state, Action::OpenPrivateRoom);
+        assert_eq!(state.screen, Screen::PrivateRoom);
+
+        let effects = reduce(&mut state, Action::CreatePrivate);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Send(ClientMessage::CreatePrivateRoom { .. })]
+        ));
+
+        let room_id = uuid::Uuid::from_u128(7);
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(ServerMessage::RoomCreated {
+                    room_id,
+                    invite_code: "ABCDEFGH".to_string(),
+                }),
+                bytes: 60,
+            }),
+        );
+        assert_eq!(state.private.invite_code.as_deref(), Some("ABCDEFGH"));
+        assert!(state.private.is_host);
+
+        // The host's room_state keeps the lobby screen open.
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(fixture("server_room_state.json")),
+                bytes: 100,
+            }),
+        );
+        assert_eq!(state.screen, Screen::PrivateRoom);
+
+        let effects = reduce(&mut state, Action::StartPrivateRoom);
+        assert_eq!(state.screen, Screen::Match);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Send(ClientMessage::StartRoom)]
+        ));
+    }
+
+    #[test]
+    fn join_private_room_by_code() {
+        let mut state = logged_in();
+        reduce(
+            &mut state,
+            Action::PrivateCodeChanged("abcdefgh".to_string()),
+        );
+        let effects = reduce(&mut state, Action::JoinPrivate);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Send(ClientMessage::JoinPrivateRoom { invite_code })] if invite_code == "ABCDEFGH"
+        ));
+        assert!(state.lobby.in_private_lobby);
+    }
+
+    #[test]
+    fn settings_actions_persist() {
+        let mut state = logged_in();
+        let effects = reduce(&mut state, Action::CycleVolume(VolumeChannel::Master));
+        assert!(matches!(effects.as_slice(), [Effect::SaveSettings(_)]));
+
+        let before = state.settings.screen_shake;
+        reduce(&mut state, Action::ToggleScreenShake);
+        assert_eq!(state.settings.screen_shake, !before);
+
+        reduce(&mut state, Action::BeginRebind);
+        assert!(state.settings.rebinding);
+        let effects = reduce(&mut state, Action::KeyCaptured("KeyZ".to_string()));
+        assert_eq!(state.settings.button_key, "KeyZ");
+        assert!(!state.settings.rebinding);
+        assert!(matches!(effects.as_slice(), [Effect::SaveSettings(_)]));
+    }
+
+    #[test]
+    fn chat_sends_and_escapes_incoming_markup() {
+        let mut state = logged_in();
+        reduce(&mut state, Action::ToggleChat);
+        assert!(state.chat.open);
+        reduce(&mut state, Action::ChatChanged("hello".to_string()));
+        let effects = reduce(&mut state, Action::SendChat);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Send(ClientMessage::ChatMessage { content })] if content == "hello"
+        ));
+        assert!(state.chat.input.is_empty());
+
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(ServerMessage::ChatMessage {
+                    player_id: uuid::Uuid::from_u128(1),
+                    username: "bob".to_string(),
+                    content: "<b>hi</b>".to_string(),
+                }),
+                bytes: 40,
+            }),
+        );
+        let line = state.chat.lines.last().expect("chat line");
+        assert!(!line.content.contains('<'));
+        assert!(!line.content.contains('>'));
+    }
+
+    #[test]
+    fn roster_tracks_player_joined_and_left() {
+        let mut state = logged_in();
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(fixture("server_room_state.json")),
+                bytes: 100,
+            }),
+        );
+        let before = state.match_view.as_ref().unwrap().room.players.len();
+        let id = uuid::Uuid::from_u128(55);
+        reduce(
+            &mut state,
+            Action::PlayerJoined {
+                player_id: id,
+                username: "newbie".to_string(),
+            },
+        );
+        assert_eq!(
+            state.match_view.as_ref().unwrap().room.players.len(),
+            before + 1
+        );
+        reduce(&mut state, Action::PlayerLeft { player_id: id });
+        assert_eq!(
+            state.match_view.as_ref().unwrap().room.players.len(),
+            before
+        );
     }
 }

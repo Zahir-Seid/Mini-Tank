@@ -5,7 +5,7 @@ use minitank_core::protocol::messages::ClientMessage;
 use crate::input::ButtonState;
 use crate::net::client::{NetEvent, ReqId};
 
-use super::state::PendingRequest;
+use super::state::{PendingRequest, VolumeChannel};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginField {
@@ -43,6 +43,45 @@ pub enum Action {
     /// Create a private room and immediately start it with bots.
     Practice,
     CancelQueue,
+    /// Home mode picker (classic_2/3/4).
+    SelectMode(String),
+
+    // ---- private rooms ----
+    PrivateCodeChanged(String),
+    PrivateModeChanged(String),
+    PrivateMapChanged(u8),
+    OpenPrivateRoom,
+    CreatePrivate,
+    JoinPrivate,
+    StartPrivateRoom,
+    CopyInviteCode,
+
+    // ---- chat ----
+    ToggleChat,
+    ChatChanged(String),
+    SendChat,
+
+    // ---- settings ----
+    SettingsLoaded(Option<String>),
+    OpenSettings,
+    CloseSettings,
+    CycleVolume(VolumeChannel),
+    ToggleScreenShake,
+    ToggleDebugSetting,
+    BeginRebind,
+    KeyCaptured(String),
+
+    // ---- roster ----
+    PlayerJoined {
+        player_id: uuid::Uuid,
+        username: String,
+    },
+    PlayerLeft {
+        player_id: uuid::Uuid,
+    },
+    PlayerReconnect {
+        player_id: uuid::Uuid,
+    },
 
     Rematch,
     LeaveRoom,
@@ -83,4 +122,6 @@ pub enum Effect {
     PersistToken(Option<String>),
     /// Exit the process (native only; the web UI hides the option).
     Quit,
+    SaveSettings(String),
+    CopyToClipboard(String),
 }

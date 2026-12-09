@@ -39,12 +39,23 @@ pub fn panel(ui: &mut Ui<'_, ()>, width: f32, children: impl FnOnce(&mut Ui<'_, 
 
 /// A clickable button. The action is moved into the callback.
 pub fn button(ui: &mut Ui<'_, ()>, label: &str, actions: &UiActions, action: Action) {
+    button_tinted(ui, label, actions, action, theme::BUTTON);
+}
+
+/// A button with an explicit background (e.g. to mark a selection).
+pub fn button_tinted(
+    ui: &mut Ui<'_, ()>,
+    label: &str,
+    actions: &UiActions,
+    action: Action,
+    tint: u32,
+) {
     let actions = actions.clone();
     let mut action = Some(action);
     ui.element()
         .width(grow!())
         .height(fixed!(44.0))
-        .background_color(theme::BUTTON)
+        .background_color(tint)
         .on_press(move |_, _| {
             if let Some(action) = action.take() {
                 actions.push(action);
@@ -55,16 +66,20 @@ pub fn button(ui: &mut Ui<'_, ()>, label: &str, actions: &UiActions, action: Act
         });
 }
 
-/// A single-line text field mirroring its value into the app reducer.
-pub fn login_field(
+/// A single-line text field that maps its value into an [`Action`].
+pub fn text_field<F>(
     ui: &mut Ui<'_, ()>,
     placeholder: &str,
     password: bool,
-    field: LoginField,
     actions: &UiActions,
-) {
+    on_changed: F,
+    on_submit: Option<Action>,
+) where
+    F: Fn(String) -> Action + 'static,
+{
     let actions = actions.clone();
     let submit_actions = actions.clone();
+    let actions_changed = actions.clone();
     ui.element()
         .width(grow!())
         .height(fixed!(40.0))
@@ -76,21 +91,40 @@ pub fn login_field(
                 .font_size(18)
                 .text_color(theme::TEXT)
                 .placeholder_color(theme::TEXT_DIM)
-                .on_changed(move |text| {
-                    actions.push(Action::LoginFieldChanged {
-                        field,
-                        value: text.to_string(),
-                    })
-                });
-            if password {
-                input.password().on_submit(move |_| {
-                    submit_actions.push(Action::LoginSubmitted);
+                .on_changed(move |text| actions_changed.push(on_changed(text.to_string())));
+            let input = if password { input.password() } else { input };
+            let mut submit = on_submit;
+            if submit.is_some() {
+                let mut action = submit.take();
+                input.on_submit(move |_| {
+                    if let Some(action) = action.take() {
+                        submit_actions.push(action);
+                    }
                 })
             } else {
                 input
             }
         })
         .empty();
+}
+
+/// Login-specific field.
+pub fn login_field(
+    ui: &mut Ui<'_, ()>,
+    placeholder: &str,
+    password: bool,
+    field: LoginField,
+    actions: &UiActions,
+) {
+    let on_submit = password.then_some(Action::LoginSubmitted);
+    text_field(
+        ui,
+        placeholder,
+        password,
+        actions,
+        move |value| Action::LoginFieldChanged { field, value },
+        on_submit,
+    );
 }
 
 pub fn heading(ui: &mut Ui<'_, ()>, label: &str) {

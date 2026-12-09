@@ -35,7 +35,10 @@
         "carrying_flag": null,
         "kills": 0,
         "deaths": 0,
-        "ack_seq": 7
+        "ack_seq": 7,
+        "shield_ticks": 0,
+        "rapid_ticks": 0,
+        "multi_ticks": 0
       },
       {
         "id": "00000000-0000-0000-0000-000000000002",
@@ -59,7 +62,10 @@
         "carrying_flag": 0,
         "kills": 0,
         "deaths": 0,
-        "ack_seq": 0
+        "ack_seq": 0,
+        "shield_ticks": 0,
+        "rapid_ticks": 0,
+        "multi_ticks": 0
       }
     ],
     "bullets": [],

@@ -54,6 +54,8 @@ pub fn build(ui: &mut Ui<'_, ()>, app: &AppState, actions: &UiActions) {
         Screen::Login => screens::login::draw(ui, app, actions),
         Screen::Home => screens::home::draw(ui, app, actions),
         Screen::Queueing => screens::queueing::draw(ui, app, actions),
+        Screen::PrivateRoom => screens::private_room::draw(ui, app, actions),
+        Screen::Settings => screens::settings::draw(ui, app, actions),
         Screen::Match => screens::match_screen::draw(ui, app, actions),
         Screen::MatchOver => screens::match_over::draw(ui, app, actions),
         Screen::Reconnecting { .. } => screens::match_screen::draw(ui, app, actions),
@@ -109,6 +111,50 @@ mod tests {
                 .any(|action| matches!(action, Action::LoginSubmitted)),
             "the Log in button did not emit LoginSubmitted"
         );
+    }
+
+    /// Every screen (and the pause overlay) must lay out without panicking.
+    #[test]
+    fn every_screen_builds() {
+        use crate::app::screen::ReconnectTarget;
+
+        let mut ply = Ply::<()>::new_headless(Dimensions::new(1100.0, 760.0));
+        ply.set_measure_text_function(|_, _| Dimensions::new(120.0, 20.0));
+
+        let screens = [
+            Screen::Boot,
+            Screen::Login,
+            Screen::Home,
+            Screen::Queueing,
+            Screen::PrivateRoom,
+            Screen::Settings,
+            Screen::Match,
+            Screen::MatchOver,
+            Screen::Reconnecting {
+                return_to: ReconnectTarget::Match,
+            },
+        ];
+        for screen in screens {
+            let app = AppState {
+                screen,
+                ..Default::default()
+            };
+            let actions = UiActions::default();
+            let mut ui = ply.begin();
+            build(&mut ui, &app, &actions);
+            let _ = ui.eval();
+        }
+
+        // Pause overlay over a match.
+        let app = AppState {
+            screen: Screen::Match,
+            paused: true,
+            ..Default::default()
+        };
+        let actions = UiActions::default();
+        let mut ui = ply.begin();
+        build(&mut ui, &app, &actions);
+        let _ = ui.eval();
     }
 
     /// The real app reads the mouse at the start of the next frame, so the

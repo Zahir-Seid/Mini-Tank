@@ -25,6 +25,121 @@ pub struct LoginForm {
     pub error: Option<String>,
 }
 
+/// Persisted user settings (JSON in Ply storage).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub master_volume: f32,
+    pub effects_volume: f32,
+    pub music_volume: f32,
+    pub screen_shake: bool,
+    pub debug_overlay: bool,
+    /// Debug name of the bound key, e.g. "Space".
+    pub button_key: String,
+    /// Transient: waiting for the next key press.
+    pub rebinding: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            master_volume: 0.8,
+            effects_volume: 0.8,
+            music_volume: 0.5,
+            screen_shake: true,
+            debug_overlay: false,
+            button_key: "Space".to_string(),
+            rebinding: false,
+        }
+    }
+}
+
+impl Settings {
+    pub const VOLUME_STEPS: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+
+    pub fn cycle(volume: f32) -> f32 {
+        let index = Self::VOLUME_STEPS
+            .iter()
+            .position(|step| (*step - volume).abs() < 1e-3)
+            .unwrap_or(0);
+        Self::VOLUME_STEPS[(index + 1) % Self::VOLUME_STEPS.len()]
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::json!({
+            "master_volume": self.master_volume,
+            "effects_volume": self.effects_volume,
+            "music_volume": self.music_volume,
+            "screen_shake": self.screen_shake,
+            "debug_overlay": self.debug_overlay,
+            "button_key": self.button_key,
+        })
+        .to_string()
+    }
+
+    pub fn from_json(text: &str) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_str(text).ok()?;
+        let mut settings = Settings::default();
+        if let Some(volume) = value.get("master_volume").and_then(|v| v.as_f64()) {
+            settings.master_volume = volume as f32;
+        }
+        if let Some(volume) = value.get("effects_volume").and_then(|v| v.as_f64()) {
+            settings.effects_volume = volume as f32;
+        }
+        if let Some(volume) = value.get("music_volume").and_then(|v| v.as_f64()) {
+            settings.music_volume = volume as f32;
+        }
+        if let Some(flag) = value.get("screen_shake").and_then(|v| v.as_bool()) {
+            settings.screen_shake = flag;
+        }
+        if let Some(flag) = value.get("debug_overlay").and_then(|v| v.as_bool()) {
+            settings.debug_overlay = flag;
+        }
+        if let Some(key) = value.get("button_key").and_then(|v| v.as_str()) {
+            settings.button_key = key.to_string();
+        }
+        Some(settings)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VolumeChannel {
+    Master,
+    Effects,
+    Music,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PrivateRoom {
+    /// This client created the room (may start it).
+    pub is_host: bool,
+    pub invite_code: Option<String>,
+    pub join_code: String,
+    pub mode: String,
+    pub map_id: u8,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatLine {
+    pub username: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ChatState {
+    pub open: bool,
+    pub input: String,
+    pub lines: Vec<ChatLine>,
+}
+
+impl ChatState {
+    pub fn push(&mut self, username: String, content: String) {
+        self.lines.push(ChatLine { username, content });
+        if self.lines.len() > 50 {
+            self.lines.remove(0);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct LobbyState {
     pub mode: Option<String>,
@@ -36,6 +151,8 @@ pub struct LobbyState {
     pub practice: bool,
     /// The current match was started from Practice (local bot play).
     pub practice_match: bool,
+    /// Room is a private lobby (not a running match).
+    pub in_private_lobby: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -86,6 +203,13 @@ pub struct AppState {
     pub last_button: ButtonState,
     /// Esc menu is open.
     pub paused: bool,
+    /// Mode selected on Home for quick match / practice.
+    pub selected_mode: String,
+    pub private: PrivateRoom,
+    pub chat: ChatState,
+    pub settings: Settings,
+    /// Sounds requested by the reducer, drained by the frame loop.
+    pub pending_sounds: Vec<crate::audio::Sound>,
 }
 
 impl Default for AppState {
@@ -111,6 +235,15 @@ impl Default for AppState {
             debug_overlay: false,
             last_button: ButtonState::default(),
             paused: false,
+            selected_mode: "classic_2".to_string(),
+            private: PrivateRoom {
+                mode: "classic_2".to_string(),
+                map_id: 1,
+                ..Default::default()
+            },
+            chat: ChatState::default(),
+            settings: Settings::default(),
+            pending_sounds: Vec::new(),
         }
     }
 }
