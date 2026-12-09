@@ -97,7 +97,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, player_id: Uuid, user
         && attach_room(&mut sender, &handle, &mut current_room_id, &mut snapshot_rx).await
     {
         // The room broadcasts `player_reconnect` to everyone, including us.
-        let _ = handle.reconnect(player_id).await;
+        let _ = handle.reconnect(player_id, conn_id).await;
         info!(player_id = %player_id, room_id = %room_id, "Reconnected to room");
     }
 
@@ -124,11 +124,14 @@ async fn handle_socket(socket: WebSocket, state: AppState, player_id: Uuid, user
                         handle_inbound(
                             &text,
                             &state,
-                            player_id,
-                            &username,
-                            &mut current_room_id,
-                            &mut snapshot_rx,
-                            &mut sender,
+                            &mut InboundContext {
+                                player_id,
+                                username: &username,
+                                conn_id,
+                                current_room_id: &mut current_room_id,
+                                snapshot_rx: &mut snapshot_rx,
+                                sender: &mut sender,
+                            },
                         ).await;
                     }
                     Some(Ok(Message::Close(_))) | None => {
@@ -195,7 +198,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, player_id: Uuid, user
     let superseded_by_registry = !state.connections.is_current(player_id, conn_id).await;
     state.connections.unregister(player_id, conn_id).await;
     if !superseded && !superseded_by_registry {
-        handle_disconnect(&state, player_id, current_room_id).await;
+        handle_disconnect(&state, player_id, current_room_id, conn_id).await;
     }
     info!(player_id = %player_id, conn_id, "WebSocket handler exited");
 }
@@ -236,21 +239,23 @@ fn error_code(error: &AppError) -> u16 {
     }
 }
 
-async fn handle_inbound(
-    text: &str,
-    state: &AppState,
+/// Per-socket state threaded through one inbound message.
+struct InboundContext<'a> {
     player_id: Uuid,
-    username: &str,
-    current_room_id: &mut Option<Uuid>,
-    snapshot_rx: &mut Option<broadcast::Receiver<String>>,
-    sender: &mut futures::stream::SplitSink<WebSocket, Message>,
-) {
+    username: &'a str,
+    conn_id: u64,
+    current_room_id: &'a mut Option<Uuid>,
+    snapshot_rx: &'a mut Option<broadcast::Receiver<String>>,
+    sender: &'a mut futures::stream::SplitSink<WebSocket, Message>,
+}
+
+async fn handle_inbound(text: &str, state: &AppState, ctx: &mut InboundContext<'_>) {
     // Parse envelope
     let envelope: InboundEnvelope = match serde_json::from_str(text) {
         Ok(envelope) => envelope,
         Err(_) => {
             let err = ServerMessage::error(400, "Invalid message format").to_json();
-            let _ = sender.send(Message::Text(err.into())).await;
+            let _ = ctx.sender.send(Message::Text(err.into())).await;
             return;
         }
     };
@@ -258,7 +263,7 @@ async fn handle_inbound(
     // Version check
     if envelope.v != PROTOCOL_VERSION {
         let err = ServerMessage::error(400, "Unsupported protocol version").to_json();
-        let _ = sender.send(Message::Text(err.into())).await;
+        let _ = ctx.sender.send(Message::Text(err.into())).await;
         return;
     }
 
@@ -270,39 +275,44 @@ async fn handle_inbound(
 
             // A player attached to another live room must leave it first.
             let mut queue = MatchmakingQueue::new(state.redis.clone());
-            match queue.get_player_state(player_id).await {
+            match queue.get_player_state(ctx.player_id).await {
                 Ok(Some(value)) => match PlayerState::parse(&value) {
                     Some(PlayerState::Room(existing)) if existing != room_id => {
                         if state.room_manager.exists(existing).await {
                             let err = ServerMessage::error(409, "Already in a room").to_json();
-                            let _ = sender.send(Message::Text(err.into())).await;
+                            let _ = ctx.sender.send(Message::Text(err.into())).await;
                             return;
                         }
                         // Stale state: the room is gone, clear it and continue.
-                        let _ = queue.release_player_state(player_id, &value).await;
+                        let _ = queue.release_player_state(ctx.player_id, &value).await;
                     }
                     _ => {}
                 },
                 Ok(None) => {}
-                Err(error) => warn!(player_id = %player_id, error = %error, "Room lookup failed"),
+                Err(error) => {
+                    warn!(ctx.player_id = %ctx.player_id, error = %error, "Room lookup failed")
+                }
             }
 
             let handle = match state.room_manager.get(room_id).await {
                 Ok(handle) => handle,
                 Err(_) => {
                     let err = ServerMessage::error(404, "Room not found").to_json();
-                    let _ = sender.send(Message::Text(err.into())).await;
+                    let _ = ctx.sender.send(Message::Text(err.into())).await;
                     return;
                 }
             };
-            match handle.join(player_id, username.to_string()).await {
+            match handle
+                .join_connection(ctx.player_id, ctx.username.to_string(), ctx.conn_id)
+                .await
+            {
                 Ok(()) => {
-                    attach_room(sender, &handle, current_room_id, snapshot_rx).await;
+                    attach_room(ctx.sender, &handle, ctx.current_room_id, ctx.snapshot_rx).await;
                 }
                 Err(error) => {
-                    warn!(player_id = %player_id, error = %error, "Join room failed");
+                    warn!(ctx.player_id = %ctx.player_id, error = %error, "Join room failed");
                     let err = ServerMessage::error(error_code(&error), error.to_string()).to_json();
-                    let _ = sender.send(Message::Text(err.into())).await;
+                    let _ = ctx.sender.send(Message::Text(err.into())).await;
                 }
             }
             return;
@@ -310,20 +320,22 @@ async fn handle_inbound(
         ClientMessage::JoinPrivateRoom { invite_code } => {
             match crate::matchmaking::service::join_private_room(
                 state,
-                player_id,
-                username,
+                ctx.player_id,
+                ctx.username,
                 invite_code,
+                ctx.conn_id,
             )
             .await
             {
                 Ok(room_id) => {
                     if let Ok(handle) = state.room_manager.get(room_id).await {
-                        attach_room(sender, &handle, current_room_id, snapshot_rx).await;
+                        attach_room(ctx.sender, &handle, ctx.current_room_id, ctx.snapshot_rx)
+                            .await;
                     }
                 }
                 Err(error) => {
                     let err = ServerMessage::error(error_code(&error), error.to_string()).to_json();
-                    let _ = sender.send(Message::Text(err.into())).await;
+                    let _ = ctx.sender.send(Message::Text(err.into())).await;
                 }
             }
             return;
@@ -334,22 +346,22 @@ async fn handle_inbound(
     // Route message
     if let Some(response) = router::route(
         state,
-        player_id,
-        username,
-        *current_room_id,
+        ctx.player_id,
+        ctx.username,
+        *ctx.current_room_id,
         envelope.payload,
     )
     .await
     {
         let json = response.to_json();
-        let _ = sender.send(Message::Text(json.into())).await;
+        let _ = ctx.sender.send(Message::Text(json.into())).await;
     }
 }
 
-async fn handle_disconnect(state: &AppState, player_id: Uuid, room_id: Option<Uuid>) {
+async fn handle_disconnect(state: &AppState, player_id: Uuid, room_id: Option<Uuid>, conn_id: u64) {
     if let Some(room_id) = room_id {
         if let Ok(handle) = state.room_manager.get(room_id).await {
-            let _ = handle.disconnect(player_id).await;
+            let _ = handle.disconnect(player_id, conn_id).await;
         }
     } else {
         // Not in a room: a queued player leaves the queue when their socket

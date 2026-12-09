@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use redis::aio::ConnectionManager;
@@ -61,6 +61,9 @@ pub struct RoomActor {
     connections: ConnectionRegistry,
     disconnect_timers: Vec<DisconnectTimer>,
     reservations: Reservations,
+    /// Newest WebSocket connection seen per player. Commands from an older
+    /// socket (or a socket that never joined) are ignored.
+    latest_conn: HashMap<Uuid, u64>,
     rematch_votes: HashSet<Uuid>,
     had_humans: bool,
     idle_ticks: u32,
@@ -106,6 +109,7 @@ impl RoomActor {
             connections,
             disconnect_timers: Vec::new(),
             reservations,
+            latest_conn: HashMap::new(),
             rematch_votes: HashSet::new(),
             had_humans: false,
             idle_ticks: 0,
@@ -116,6 +120,16 @@ impl RoomActor {
     }
 
     pub async fn run(mut self) {
+        // If this task panics (or exits through `?`), the guard still removes
+        // the room and releases its Redis keys from a detached task.
+        let mut cleanup_guard = CleanupGuard::new(
+            self.config.room_id,
+            self.config.reserved.clone(),
+            self.config.invite_code.clone(),
+            self.room_manager.clone(),
+            self.redis.clone(),
+            self.connections.clone(),
+        );
         let tick_ms = self.app_config.tick_interval_ms();
         let mut tick_interval = interval(Duration::from_millis(tick_ms));
 
@@ -141,6 +155,7 @@ impl RoomActor {
             }
         }
 
+        cleanup_guard.disarm();
         self.cleanup().await;
     }
 
@@ -150,8 +165,9 @@ impl RoomActor {
                 player_id,
                 username,
                 via_invite,
+                conn_id,
                 reply,
-            } => self.handle_join(player_id, username, via_invite, reply),
+            } => self.handle_join(player_id, username, via_invite, conn_id, reply),
             RoomCommand::StartRoom { player_id } => self.handle_start_room(player_id),
             RoomCommand::Input {
                 player_id,
@@ -161,8 +177,12 @@ impl RoomActor {
                 self.state
                     .queue_input(player_id, Input { button, press_seq });
             }
-            RoomCommand::Disconnect { player_id } => self.handle_disconnect(player_id),
-            RoomCommand::Reconnect { player_id } => self.handle_reconnect(player_id),
+            RoomCommand::Disconnect { player_id, conn_id } => {
+                self.handle_disconnect(player_id, conn_id)
+            }
+            RoomCommand::Reconnect { player_id, conn_id } => {
+                self.handle_reconnect(player_id, conn_id)
+            }
             RoomCommand::Rematch { player_id } => self.handle_rematch(player_id),
             RoomCommand::Chat { player_id, content } => self.handle_chat(player_id, content),
             RoomCommand::RequestRoomState { reply } => {
@@ -173,15 +193,35 @@ impl RoomActor {
         }
     }
 
+    /// Record `conn_id` as the newest for this player. Returns false when a
+    /// newer connection already exists, so the command is stale and must be
+    /// ignored. A non-WebSocket seat claim uses id 0 and is upgraded by the
+    /// first real connection.
+    fn accept_conn(&mut self, player_id: Uuid, conn_id: u64) -> bool {
+        match self.latest_conn.get(&player_id) {
+            Some(&latest) if conn_id < latest => false,
+            _ => {
+                self.latest_conn.insert(player_id, conn_id);
+                true
+            }
+        }
+    }
+
     fn handle_join(
         &mut self,
         player_id: Uuid,
         username: String,
         via_invite: bool,
+        conn_id: u64,
         reply: oneshot::Sender<Result<(), AppError>>,
     ) {
         if self.state.get_player_mut(player_id).is_some() {
-            self.handle_reconnect(player_id);
+            if !self.accept_conn(player_id, conn_id) {
+                // A newer socket owns this seat; this one must not attach.
+                let _ = reply.send(Err(AppError::Unauthorized));
+                return;
+            }
+            self.handle_reconnect(player_id, conn_id);
             let _ = reply.send(Ok(()));
             return;
         }
@@ -203,6 +243,7 @@ impl RoomActor {
             return;
         }
 
+        self.accept_conn(player_id, conn_id);
         self.seat_player(player_id, username, Controller::Human);
         self.had_humans = true;
         let _ = reply.send(Ok(()));
@@ -274,7 +315,12 @@ impl RoomActor {
         }
     }
 
-    fn handle_disconnect(&mut self, player_id: Uuid) {
+    fn handle_disconnect(&mut self, player_id: Uuid, conn_id: u64) {
+        // A disconnect from a socket that has already been replaced must not
+        // detach the player's newer connection.
+        if !self.accept_conn(player_id, conn_id) {
+            return;
+        }
         let found = if let Some(player) = self.state.get_player_mut(player_id) {
             // A dead player keeps their respawn state; a living tank stays in
             // the arena and becomes bot-controlled if the grace timer expires.
@@ -308,7 +354,10 @@ impl RoomActor {
         );
     }
 
-    fn handle_reconnect(&mut self, player_id: Uuid) {
+    fn handle_reconnect(&mut self, player_id: Uuid, conn_id: u64) {
+        if !self.accept_conn(player_id, conn_id) {
+            return;
+        }
         self.disconnect_timers
             .retain(|timer| timer.player_id != player_id);
 
@@ -553,45 +602,143 @@ impl RoomActor {
     }
 
     async fn cleanup(&self) {
-        self.room_manager.remove(self.config.room_id).await;
+        cleanup_room(
+            self.config.room_id,
+            &self.config.reserved,
+            self.config.invite_code.as_deref(),
+            &self.room_manager,
+            &self.redis,
+            &self.connections,
+        )
+        .await;
+    }
+}
 
-        // Close the outbound side of every seated player's connection.
-        for player in &self.state.players {
-            self.connections
-                .send(player.id, &ServerMessage::GameOver { winner_team: None })
-                .await;
-            self.connections.remove(player.id).await;
-        }
+/// Remove a room and everything it owns. Shared by the normal exit path and
+/// the panic guard, and by design never waits on a client: registry pushes use
+/// `try_send` and the roster comes from Redis.
+async fn cleanup_room(
+    room_id: Uuid,
+    reserved: &[Uuid],
+    invite_code: Option<&str>,
+    room_manager: &RoomManager,
+    redis: &ConnectionManager,
+    connections: &ConnectionRegistry,
+) {
+    room_manager.remove(room_id).await;
 
-        let mut queue = crate::matchmaking::queue::MatchmakingQueue::new(self.redis.clone());
-        let room_state = crate::matchmaking::queue::PlayerState::in_room(self.config.room_id);
-        for player in &self.state.players {
-            let _ = queue.release_player_state(player.id, &room_state).await;
-        }
-        // Reserved players who never claimed a seat still hold the state key.
-        for player_id in &self.config.reserved {
-            let _ = queue.release_player_state(*player_id, &room_state).await;
-        }
+    let mut conn = redis.clone();
+    let seated: Vec<String> = redis::cmd("SMEMBERS")
+        .arg(format!("room:{room_id}:players"))
+        .query_async(&mut conn)
+        .await
+        .unwrap_or_default();
 
-        let mut redis = self.redis.clone();
-        let mut keys = vec![format!("room:{}:players", self.config.room_id)];
-        if let Some(code) = &self.config.invite_code {
-            keys.push(format!("invite:{code}"));
-        }
+    let mut players: Vec<Uuid> = seated
+        .iter()
+        .filter_map(|id| Uuid::parse_str(id).ok())
+        .collect();
+    players.extend_from_slice(reserved);
+    players.sort_unstable();
+    players.dedup();
 
-        if let Err(error) = redis::cmd("DEL")
-            .arg(keys)
-            .query_async::<i64>(&mut redis)
-            .await
-        {
-            warn!(
-                room_id = %self.config.room_id,
-                error = %error,
-                "Room cleanup failed to delete Redis keys"
-            );
-        }
+    // Close the outbound side of every seat (claimed or merely reserved).
+    for player_id in &players {
+        connections
+            .send(*player_id, &ServerMessage::GameOver { winner_team: None })
+            .await;
+        connections.remove(*player_id).await;
+    }
 
-        info!(room_id = %self.config.room_id, "Room removed from registry");
+    let mut queue = crate::matchmaking::queue::MatchmakingQueue::new(redis.clone());
+    let room_state = crate::matchmaking::queue::PlayerState::in_room(room_id);
+    for player_id in &players {
+        let _ = queue.release_player_state(*player_id, &room_state).await;
+    }
+
+    let mut conn = redis.clone();
+    let mut keys = vec![format!("room:{room_id}:players")];
+    if let Some(code) = invite_code {
+        keys.push(format!("invite:{code}"));
+    }
+
+    if let Err(error) = redis::cmd("DEL")
+        .arg(keys)
+        .query_async::<i64>(&mut conn)
+        .await
+    {
+        warn!(
+            room_id = %room_id,
+            error = %error,
+            "Room cleanup failed to delete Redis keys"
+        );
+    }
+
+    info!(room_id = %room_id, "Room removed from registry");
+}
+
+/// Releases a room's resources if the actor task unwinds before its normal
+/// cleanup path. Disarmed right before the explicit `cleanup()` call.
+struct CleanupGuard {
+    room_id: Uuid,
+    reserved: Vec<Uuid>,
+    invite_code: Option<String>,
+    room_manager: RoomManager,
+    redis: ConnectionManager,
+    connections: ConnectionRegistry,
+    armed: bool,
+}
+
+impl CleanupGuard {
+    fn new(
+        room_id: Uuid,
+        reserved: Vec<Uuid>,
+        invite_code: Option<String>,
+        room_manager: RoomManager,
+        redis: ConnectionManager,
+        connections: ConnectionRegistry,
+    ) -> Self {
+        Self {
+            room_id,
+            reserved,
+            invite_code,
+            room_manager,
+            redis,
+            connections,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for CleanupGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let room_id = self.room_id;
+        let reserved = std::mem::take(&mut self.reserved);
+        let invite_code = self.invite_code.take();
+        let room_manager = self.room_manager.clone();
+        let redis = self.redis.clone();
+        let connections = self.connections.clone();
+        runtime.spawn(async move {
+            cleanup_room(
+                room_id,
+                &reserved,
+                invite_code.as_deref(),
+                &room_manager,
+                &redis,
+                &connections,
+            )
+            .await;
+        });
     }
 }
 

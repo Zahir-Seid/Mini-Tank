@@ -169,6 +169,6 @@ pub async fn join_private_room(
 ) -> AppResult<Json<JoinPrivateRoomResponse>> {
     let player_id = claims.player_id()?;
     let room_id =
-        service::join_private_room(&state, player_id, &claims.username, &body.invite_code).await?;
+        service::join_private_room(&state, player_id, &claims.username, &body.invite_code, 0).await?;
     Ok(Json(JoinPrivateRoomResponse { room_id }))
 }

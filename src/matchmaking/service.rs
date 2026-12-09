@@ -339,6 +339,7 @@ pub async fn join_private_room(
     player_id: Uuid,
     username: &str,
     code: &str,
+    conn_id: u64,
 ) -> AppResult<Uuid> {
     let code = code.to_uppercase();
     let mut queue = MatchmakingQueue::new(state.redis.clone());
@@ -364,7 +365,10 @@ pub async fn join_private_room(
             return Err(error);
         }
     };
-    if let Err(error) = handle.join_invited(player_id, username.to_string()).await {
+    if let Err(error) = handle
+        .join_invited_connection(player_id, username.to_string(), conn_id)
+        .await
+    {
         release_room_state(state, player_id, room_id).await;
         return Err(error);
     }
