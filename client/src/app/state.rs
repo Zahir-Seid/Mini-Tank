@@ -34,6 +34,8 @@ pub struct LobbyState {
     pub pending_join: bool,
     /// The next room_state is a practice room: start it with bots.
     pub practice: bool,
+    /// The current match was started from Practice (local bot play).
+    pub practice_match: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -82,6 +84,8 @@ pub struct AppState {
     pub reconnect_deadline: Option<f64>,
     pub debug_overlay: bool,
     pub last_button: ButtonState,
+    /// Esc menu is open.
+    pub paused: bool,
 }
 
 impl Default for AppState {
@@ -106,6 +110,7 @@ impl Default for AppState {
             reconnect_deadline: None,
             debug_overlay: false,
             last_button: ButtonState::default(),
+            paused: false,
         }
     }
 }

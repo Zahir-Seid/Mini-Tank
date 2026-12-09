@@ -131,9 +131,47 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         Action::LeaveRoom => {
             state.match_view = None;
             state.lobby = Default::default();
+            state.paused = false;
             state.screen = Screen::Home;
             // The socket stays open: leave_room releases the seat server-side.
             vec![Effect::Send(ClientMessage::LeaveRoom)]
+        }
+        Action::TogglePause => {
+            if state.screen.is_match_like() {
+                state.paused = !state.paused;
+            }
+            vec![]
+        }
+        Action::QuitToMenu => {
+            state.paused = false;
+            state.match_view = None;
+            state.lobby = Default::default();
+            state.screen = Screen::Home;
+            vec![Effect::Send(ClientMessage::LeaveRoom)]
+        }
+        Action::QuitToDesktop => {
+            state.paused = false;
+            vec![Effect::Quit]
+        }
+        Action::RestartMatch => {
+            // Only local bot play can restart from the pause menu: leave the
+            // room and start a fresh practice match.
+            if !state.lobby.practice_match {
+                return vec![];
+            }
+            state.paused = false;
+            state.match_view = None;
+            state.lobby.practice = true;
+            state.lobby.practice_match = false;
+            // room_state moves us back into the Match screen.
+            state.screen = Screen::Home;
+            vec![
+                Effect::Send(ClientMessage::LeaveRoom),
+                Effect::Send(ClientMessage::CreatePrivateRoom {
+                    mode: "classic_4".to_string(),
+                    map_id: 1,
+                }),
+            ]
         }
         Action::ToggleDebug => {
             state.debug_overlay = !state.debug_overlay;
@@ -297,6 +335,7 @@ fn reduce_server(state: &mut AppState, message: ServerMessage, bytes: usize) -> 
             state.screen = Screen::Match;
             if state.lobby.practice {
                 state.lobby.practice = false;
+                state.lobby.practice_match = true;
                 // The host is already seated: this fills every empty seat
                 // with bots and starts the countdown.
                 vec![Effect::Send(ClientMessage::StartRoom)]
@@ -337,6 +376,7 @@ fn reduce_server(state: &mut AppState, message: ServerMessage, bytes: usize) -> 
         ServerMessage::GameOver { .. } => {
             state.match_view = None;
             state.lobby.room_id = None;
+            state.lobby.practice_match = false;
             state.toast("The room was closed");
             state.screen = Screen::Home;
             vec![]
@@ -465,7 +505,7 @@ fn reduce_tick(state: &mut AppState, now: f64, dt: f64) -> Vec<Effect> {
 
 fn reduce_fixed_tick(state: &mut AppState, button: crate::input::ButtonState) -> Vec<Effect> {
     state.last_button = button;
-    if !matches!(state.screen, Screen::Match | Screen::MatchOver) {
+    if state.paused || !matches!(state.screen, Screen::Match | Screen::MatchOver) {
         return vec![];
     }
 
@@ -908,6 +948,59 @@ mod tests {
         assert!(matches!(
             effects.as_slice(),
             [Effect::Send(ClientMessage::StartRoom)]
+        ));
+    }
+
+    #[test]
+    fn esc_menu_toggles_and_restart_is_practice_only() {
+        let mut state = logged_in();
+
+        // Outside a match, Esc does nothing.
+        reduce(&mut state, Action::TogglePause);
+        assert!(!state.paused);
+
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(fixture("server_room_state.json")),
+                bytes: 100,
+            }),
+        );
+        reduce(&mut state, Action::TogglePause);
+        assert!(state.paused);
+
+        // Online matches cannot restart from the menu.
+        assert!(reduce(&mut state, Action::RestartMatch).is_empty());
+
+        state.lobby.practice_match = true;
+        let effects = reduce(&mut state, Action::RestartMatch);
+        assert!(matches!(effects[0], Effect::Send(ClientMessage::LeaveRoom)));
+        assert!(matches!(
+            effects[1],
+            Effect::Send(ClientMessage::CreatePrivateRoom { .. })
+        ));
+        assert!(!state.paused);
+    }
+
+    #[test]
+    fn quit_to_menu_leaves_the_room() {
+        let mut state = logged_in();
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(fixture("server_room_state.json")),
+                bytes: 100,
+            }),
+        );
+        reduce(&mut state, Action::TogglePause);
+
+        let effects = reduce(&mut state, Action::QuitToMenu);
+        assert_eq!(state.screen, Screen::Home);
+        assert!(!state.paused);
+        assert!(state.match_view.is_none());
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Send(ClientMessage::LeaveRoom)]
         ));
     }
 

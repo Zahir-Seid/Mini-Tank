@@ -37,8 +37,7 @@ impl BotBrain {
         // the two conventions.
         let facing = forward(bot.rotation_deg);
         let current = angle_deg(facing);
-        let desired = angle_deg(to_target);
-        let diff = angle_diff_deg(current, desired);
+        let target_angle = angle_deg(to_target);
         let skill = bots.skill.clamp(0.0, 1.0);
         let tolerance = bots.aim_tolerance_deg + (1.0 - skill) * bots.aim_tolerance_skill_deg;
 
@@ -57,6 +56,16 @@ impl BotBrain {
             .filter(|obstacle| obstacle.is_hazard())
             .any(|obstacle| obstacle.raycast(bot.position, look_ahead).is_some());
 
+        // Cover blocks the firing line: steer around it instead of spinning
+        // forever. The tank can only thrust where it faces, so aim at a flank
+        // angle and let the automatic spin sweep across it.
+        let flank = if blocked {
+            55.0 * if bot.spin_dir >= 0 { 1.0 } else { -1.0 }
+        } else {
+            0.0
+        };
+        let diff = angle_diff_deg(current, target_angle + flank);
+
         if diff.abs() < tolerance && !blocked && rng.chance(bots.fire_chance) {
             // Aimed: press once (fire edge).
             return Input {
@@ -65,9 +74,10 @@ impl BotBrain {
             };
         }
 
-        if dist > bots.approach_distance
+        // Close in when far, or whenever cover forces a flanking move.
+        let wants_distance = blocked || dist > bots.approach_distance;
+        if wants_distance
             && diff.abs() < tolerance * bots.approach_tolerance_factor
-            && !blocked
             && !hazard_ahead
             && rng.chance(bots.approach_chance)
         {
@@ -183,6 +193,29 @@ mod tests {
             input.press_seq > bot.last_press_seq
         });
         assert!(fired, "bot never fired with a clear line");
+    }
+
+    #[test]
+    fn blocked_bot_circles_cover_instead_of_spinning_forever() {
+        let map = GameMap::by_id(1).expect("map 1");
+        // A target on the far side of two pillars from the bot.
+        let mut bot = bot_at(Vec2::new(100.0, 240.0));
+        let target = Some(Vec2::new(1180.0, 240.0));
+        let tuning = Tuning::default();
+        let mut rng = SplitMix64::new(7);
+
+        // Sweep every facing: with cover in the way at least some facings
+        // must produce a thrust toward a flank, never an endless idle.
+        let mut thrust = false;
+        for step in 0..720 {
+            bot.rotation_deg = step as f32 * 0.5;
+            let input = BotBrain::compute_input(&bot, target, &map.obstacles, &tuning, &mut rng);
+            if input.button && input.press_seq == bot.last_press_seq {
+                thrust = true;
+                break;
+            }
+        }
+        assert!(thrust, "a bot behind cover must try to move around it");
     }
 
     #[test]

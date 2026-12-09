@@ -106,13 +106,17 @@ async fn main() {
         if is_key_pressed(KeyCode::F3) {
             actions.push(Action::ToggleDebug);
         }
+        if is_key_pressed(KeyCode::Escape) {
+            actions.push(Action::TogglePause);
+        }
 
         // One-button input. Only while in a match; a focused text field (the
         // login screen) never sees game input. macroquad-ply 0.4.14 exposes no
         // gamepad API, so gamepad A is not wired up.
-        let raw_down = app.screen.is_match_like()
-            && (is_key_down(KeyCode::Space) || is_mouse_button_down(MouseButton::Left));
-        let button = if app.screen.is_match_like() {
+        let game_input = app.screen.is_match_like() && !app.paused;
+        let raw_down =
+            game_input && (is_key_down(KeyCode::Space) || is_mouse_button_down(MouseButton::Left));
+        let button = if game_input {
             mapper.poll(raw_down)
         } else {
             mapper.release()

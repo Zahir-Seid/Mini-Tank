@@ -35,6 +35,11 @@ impl UiActions {
 /// start of the next frame, so the callback that fires is the one registered
 /// last frame, and it still has to deliver its action.
 pub fn build(ui: &mut Ui<'_, ()>, app: &AppState, actions: &UiActions) {
+    // The pause menu replaces the screen's own UI while it is open.
+    if app.paused {
+        screens::pause::draw(ui, app, actions);
+        return;
+    }
     match &app.screen {
         Screen::Boot => {
             widgets::centered(ui, |ui| {

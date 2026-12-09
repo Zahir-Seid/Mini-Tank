@@ -46,6 +46,10 @@ pub enum Action {
 
     Rematch,
     LeaveRoom,
+    TogglePause,
+    QuitToMenu,
+    QuitToDesktop,
+    RestartMatch,
 
     ToggleDebug,
     DismissToasts,
@@ -62,11 +66,21 @@ pub enum Action {
 /// Side effects requested by `reduce`. Executed by the effect runner.
 #[derive(Debug)]
 pub enum Effect {
-    Register { username: String, password: String },
-    Login { username: String, password: String },
+    Register {
+        username: String,
+        password: String,
+    },
+    Login {
+        username: String,
+        password: String,
+    },
     FetchTicket,
-    Connect { ticket: String },
+    Connect {
+        ticket: String,
+    },
     Send(ClientMessage),
     CloseSocket,
     PersistToken(Option<String>),
+    /// Exit the process (native only; the web UI hides the option).
+    Quit,
 }

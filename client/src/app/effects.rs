@@ -43,6 +43,10 @@ pub async fn run(
             Effect::Connect { ticket } => net.connect(&ticket),
             Effect::Send(message) => net.send(&message),
             Effect::CloseSocket => net.close(),
+            Effect::Quit => {
+                #[cfg(not(target_arch = "wasm32"))]
+                std::process::exit(0);
+            }
             Effect::PersistToken(token) => {
                 if let Some(storage) = storage
                     && let Err(error) = storage.save_token(token.as_deref()).await
