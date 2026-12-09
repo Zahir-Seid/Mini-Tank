@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - "6379:6379"
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+    env:
+      REDIS_URL: redis://127.0.0.1:6379
+      JWT_SECRET: ci-only-test-secret-not-used-in-production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      # All of these are zip 3.0.0, pulled in as a *build* dependency of
+      # utoipa-swagger-ui to unpack its vendored Swagger UI assets. The server
+      # binary contains no zip code and never extracts untrusted archives at
+      # runtime, so they are not reachable. Re-evaluate when
+      # utoipa-swagger-ui ships against a fixed zip.
+      #
+      # RUSTSEC-2026-0367  insecure SUID/SGID preservation
+      # RUSTSEC-2026-0368  symlink target escape
+      # RUSTSEC-2026-0369  Unix permissions applied through symlinks
+      # RUSTSEC-2026-0429  symlink entry with large declared size aborts
+      # RUSTSEC-2026-0545  AES entries returned without authentication check
+      # RUSTSEC-2026-0548  local-header names can differ from central directory
+      - run: >-
+          cargo audit
+          --ignore RUSTSEC-2026-0367
+          --ignore RUSTSEC-2026-0368
+          --ignore RUSTSEC-2026-0369
+          --ignore RUSTSEC-2026-0429
+          --ignore RUSTSEC-2026-0545
+          --ignore RUSTSEC-2026-0548
