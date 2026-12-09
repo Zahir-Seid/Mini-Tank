@@ -326,7 +326,20 @@
         "approach_distance": 120.0,
         "approach_tolerance_factor": 2.0,
         "approach_chance": 0.6,
-        "hazard_lookahead": 60.0
+        "hazard_lookahead": 60.0,
+        "nav_cell_size": 32.0,
+        "path_recompute_ticks": 8,
+        "path_max_nodes": 3000,
+        "waypoint_radius": 24.0,
+        "hold_clearance": 60.0,
+        "los_range": 720.0,
+        "reaction_ticks": 10,
+        "evade_margin": 28.0,
+        "evade_horizon": 6,
+        "evade_cooldown_ticks": 8,
+        "press_skill_bonus": 0.3,
+        "evade_base_chance": 0.25,
+        "evade_skill_chance": 0.75
       }
     }
   }

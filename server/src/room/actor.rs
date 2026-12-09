@@ -11,12 +11,11 @@ use crate::config::Config;
 use crate::error::AppError;
 use crate::ws::registry::ConnectionRegistry;
 use minitank_core::protocol::messages::{PROTOCOL_VERSION, ServerMessage};
-use minitank_core::sim::bot::{BotBrain, nearest_target};
+use minitank_core::sim::bot::{BotBrain, BotContext, NavGrid};
 use minitank_core::sim::map::GameMap;
 use minitank_core::sim::math::Vec2;
 use minitank_core::sim::phase::GamePhase;
 use minitank_core::sim::player::{Controller, Input, Player, PlayerStatus};
-use minitank_core::sim::rng::SplitMix64;
 use minitank_core::sim::state::{GameMode, GameState};
 
 use super::commands::RoomCommand;
@@ -68,6 +67,10 @@ pub struct RoomActor {
     had_humans: bool,
     /// A `leave_room` left no humans: shut down after replying.
     leave_shutdown: bool,
+    /// Persistent per-bot brains (path cache, reaction, evade timers).
+    bot_brains: HashMap<Uuid, BotBrain>,
+    /// Cached navigation grid plus the obstacle signature it was built from.
+    bot_grid: Option<(u64, NavGrid)>,
     idle_ticks: u32,
     match_over_ticks: u32,
     /// Phase of the previous tick, to emit `match_over` once.
@@ -116,6 +119,8 @@ impl RoomActor {
             rematch_votes: HashSet::new(),
             had_humans: false,
             leave_shutdown: false,
+            bot_brains: HashMap::new(),
+            bot_grid: None,
             idle_ticks: 0,
             match_over_ticks: 0,
             last_phase,
@@ -587,21 +592,50 @@ impl RoomActor {
 
         let obstacles = self.state.obstacles.clone();
         let tuning = self.state.tuning.clone();
-        let players: Vec<Player> = self.state.players.clone();
-        let mut rng = std::mem::replace(&mut self.state.rng, SplitMix64::new(0));
+        let players = self.state.players.clone();
+        let bullets = self.state.bullets.clone();
+        let flags = self.state.flags.clone();
+        let mode = self.state.mode;
+        let tick = self.state.tick;
 
-        for bot in players.iter().filter(|p| p.is_bot()) {
-            let input = BotBrain::compute_input(
-                bot,
-                nearest_target(bot, &players),
-                &obstacles,
-                &tuning,
-                &mut rng,
-            );
-            self.state.queue_input(bot.id, input);
+        // The grid is rebuilt only when obstacles change (crates can die).
+        let signature = obstacle_signature(&obstacles);
+        if self
+            .bot_grid
+            .as_ref()
+            .map(|(known, _)| *known != signature)
+            .unwrap_or(true)
+        {
+            let grid = NavGrid::build(&self.state.map, &obstacles, &tuning);
+            self.bot_grid = Some((signature, grid));
         }
+        let grid = &self.bot_grid.as_ref().expect("grid just built").1;
 
-        self.state.rng = rng;
+        let room_seed = self.config.room_id.as_u128() as u64;
+        let mut inputs = Vec::new();
+        for bot in players.iter().filter(|player| player.is_bot()) {
+            let seed =
+                room_seed ^ (bot.id.as_u128() as u64).rotate_left(17) ^ (bot.color_slot as u64);
+            let skill = tuning.bot.skill;
+            let brain = self
+                .bot_brains
+                .entry(bot.id)
+                .or_insert_with(|| BotBrain::new(bot.id, seed, skill));
+            let ctx = BotContext {
+                bot,
+                players: &players,
+                obstacles: &obstacles,
+                bullets: &bullets,
+                flags: &flags,
+                mode,
+                tuning: &tuning,
+                tick,
+            };
+            inputs.push((bot.id, brain.compute_input(&ctx, grid)));
+        }
+        for (player_id, input) in inputs {
+            self.state.queue_input(player_id, input);
+        }
     }
 
     fn tick_disconnect_timers(&mut self) {
@@ -747,6 +781,18 @@ impl RoomActor {
         )
         .await;
     }
+}
+
+/// Cheap fingerprint of the obstacle set: rebuild the nav grid when it changes.
+fn obstacle_signature(obstacles: &[minitank_core::sim::map::Obstacle]) -> u64 {
+    let mut signature = obstacles.len() as u64;
+    for obstacle in obstacles {
+        signature = signature
+            .wrapping_mul(31)
+            .wrapping_add(obstacle.id as u64)
+            .wrapping_add(obstacle.hits_remaining as u64);
+    }
+    signature
 }
 
 /// Remove a room and everything it owns. Shared by the normal exit path and

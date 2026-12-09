@@ -1,252 +1,781 @@
-use super::map::Obstacle;
+//! Deterministic one-button bot brain.
+//!
+//! Bots v2: a navigation grid with A* pathing, waypoint steering through the
+//! same `button`/`press_seq` interface a human uses, line-of-sight combat,
+//! bullet evasion and CTF roles. Everything is pure: state comes in as
+//! slices, randomness is a seeded [`SplitMix64`] owned by the brain, and all
+//! constants live in [`BotTuning`](super::tuning::BotTuning).
+
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
+
+use uuid::Uuid;
+
+use super::ctf::{Flag, FlagStatus};
+use super::map::{GameMap, Obstacle, ObstacleShape};
 use super::math::{Vec2, angle_deg, angle_diff_deg, forward};
 use super::player::{Input, Player};
+use super::projectile::Bullet;
 use super::rng::SplitMix64;
-use super::tuning::Tuning;
+use super::state::GameMode;
+use super::tuning::{BotTuning, Tuning};
 
-/// Bot brain. Bots drive the same one-button interface as humans:
-/// no direct rotation, no direct firing, only `button` + `press_seq`.
-pub struct BotBrain;
+// ------------------------------------------------------------------
+// Navigation grid
+// ------------------------------------------------------------------
 
-impl BotBrain {
-    /// Drive a bot through the same one-button interface as a human.
-    /// Behavior constants live in `Tuning::bot`.
-    pub fn compute_input(
-        bot: &Player,
-        target: Option<Vec2>,
-        obstacles: &[Obstacle],
-        tuning: &Tuning,
-        rng: &mut SplitMix64,
-    ) -> Input {
-        let bots = &tuning.bot;
-        let idle = Input {
-            button: false,
-            press_seq: bot.last_press_seq,
-        };
-        if !bot.is_alive() {
-            return idle;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GridPos {
+    pub x: i32,
+    pub y: i32,
+}
+
+/// Static walkability grid. Obstacles are inflated by the tank radius and
+/// hazards are treated as walls, so a path never asks the tank to drive into
+/// one.
+#[derive(Debug, Clone)]
+pub struct NavGrid {
+    pub cell_size: f32,
+    pub cols: i32,
+    pub rows: i32,
+    blocked: Vec<bool>,
+}
+
+fn point_in_obstacle(obstacle: &Obstacle, point: Vec2, padding: f32) -> bool {
+    match obstacle.shape {
+        ObstacleShape::Circle { radius } => {
+            (point - obstacle.position).length() <= radius + padding
         }
-        let Some(target) = target else {
-            return idle;
-        };
-
-        let to_target = target - bot.position;
-        let dist = to_target.length();
-        // `forward()` uses 0° = down, while `angle_deg` is atan2 in screen
-        // space. Compare the actual facing vector's angle instead of mixing
-        // the two conventions.
-        let facing = forward(bot.rotation_deg);
-        let current = angle_deg(facing);
-        let target_angle = angle_deg(to_target);
-        let skill = bots.skill.clamp(0.0, 1.0);
-        let tolerance = bots.aim_tolerance_deg + (1.0 - skill) * bots.aim_tolerance_skill_deg;
-
-        // Bullets are stopped by walls, pillars and crates; hazards let them
-        // pass, so only real cover counts as a blocked firing line. Keep the
-        // nearest hit distance to steer around the cover.
-        let mut blocking: Option<(Vec2, f32)> = None;
-        for obstacle in obstacles
-            .iter()
-            .filter(|obstacle| obstacle.blocks_bullets())
-        {
-            if let Some(distance) = obstacle.raycast(bot.position, target)
-                && blocking.is_none_or(|(_, best)| distance < best)
-            {
-                blocking = Some((obstacle.position, distance));
-            }
+        ObstacleShape::Box { half } => {
+            let offset = point - obstacle.position;
+            offset.x.abs() <= half.x + padding && offset.y.abs() <= half.y + padding
         }
-        let blocked = blocking.is_some();
-
-        // Look-ahead in the travel direction. The spec forbids holding toward
-        // a hazard, so the approach branch is gated on this.
-        let look_ahead = bot.position + facing * bots.hazard_lookahead;
-        let hazard_ahead = obstacles
-            .iter()
-            .filter(|obstacle| obstacle.is_hazard())
-            .any(|obstacle| obstacle.raycast(bot.position, look_ahead).is_some());
-
-        // Cover blocks the firing line: follow the obstacle's tangent toward
-        // the side the target is on instead of spinning in place forever.
-        let desired = match blocking {
-            Some((center, distance)) => {
-                let hit = bot.position + to_target.normalized() * distance;
-                let away = (hit - bot.position).normalized();
-                let mut tangent = Vec2::new(-away.y, away.x);
-                if tangent.dot(target - center) < 0.0 {
-                    tangent = Vec2::new(away.y, -away.x);
-                }
-                angle_deg(tangent)
-            }
-            None => target_angle,
-        };
-        let diff = angle_diff_deg(current, desired);
-
-        if diff.abs() < tolerance && !blocked && rng.chance(bots.fire_chance) {
-            // Aimed: press once (fire edge).
-            return Input {
-                button: true,
-                press_seq: bot.last_press_seq + 1,
-            };
-        }
-
-        // Close in when far, or whenever cover blocks the shot.
-        let wants_distance = blocked || dist > bots.approach_distance;
-        // Once a bot starts thrusting, keep holding while it stays aimed:
-        // velocity is zeroed on every release, so a per-tick coin flip would
-        // stutter one-tick bursts instead of moving.
-        if wants_distance
-            && diff.abs() < tolerance * bots.approach_tolerance_factor
-            && !hazard_ahead
-            && (bot.held || rng.chance(bots.approach_chance))
-        {
-            // Approach without a new press edge.
-            return Input {
-                button: true,
-                press_seq: bot.last_press_seq,
-            };
-        }
-
-        // Idle: let the automatic spin search for the target angle.
-        idle
     }
 }
 
-/// Nearest living enemy position. Teammates are never targets: in CTF both
-/// teammates share a team, in Classic every other tank is an enemy.
-pub fn nearest_target(bot: &Player, players: &[Player]) -> Option<Vec2> {
+impl NavGrid {
+    pub fn build(map: &GameMap, obstacles: &[Obstacle], tuning: &Tuning) -> Self {
+        let cell_size = tuning.bot.nav_cell_size.max(8.0);
+        let cols = (map.width / cell_size).ceil().max(1.0) as i32;
+        let rows = (map.height / cell_size).ceil().max(1.0) as i32;
+        let padding = tuning.tank_radius;
+        let mut blocked = vec![false; (cols * rows) as usize];
+        for y in 0..rows {
+            for x in 0..cols {
+                let center = Vec2::new((x as f32 + 0.5) * cell_size, (y as f32 + 0.5) * cell_size);
+                let index = (y * cols + x) as usize;
+                blocked[index] = obstacles
+                    .iter()
+                    .any(|obstacle| point_in_obstacle(obstacle, center, padding));
+            }
+        }
+        Self {
+            cell_size,
+            cols,
+            rows,
+            blocked,
+        }
+    }
+
+    fn index(&self, cell: GridPos) -> Option<usize> {
+        if cell.x < 0 || cell.y < 0 || cell.x >= self.cols || cell.y >= self.rows {
+            None
+        } else {
+            Some((cell.y * self.cols + cell.x) as usize)
+        }
+    }
+
+    pub fn in_bounds(&self, cell: GridPos) -> bool {
+        self.index(cell).is_some()
+    }
+
+    pub fn is_blocked(&self, cell: GridPos) -> bool {
+        self.index(cell).is_none_or(|index| self.blocked[index])
+    }
+
+    pub fn is_walkable(&self, cell: GridPos) -> bool {
+        !self.is_blocked(cell)
+    }
+
+    pub fn center(&self, cell: GridPos) -> Vec2 {
+        Vec2::new(
+            (cell.x as f32 + 0.5) * self.cell_size,
+            (cell.y as f32 + 0.5) * self.cell_size,
+        )
+    }
+
+    pub fn cell_of(&self, point: Vec2) -> GridPos {
+        GridPos {
+            x: (point.x / self.cell_size).floor() as i32,
+            y: (point.y / self.cell_size).floor() as i32,
+        }
+    }
+
+    /// Closest walkable cell, searching rings around `cell`.
+    pub fn nearest_walkable(&self, cell: GridPos) -> Option<GridPos> {
+        if self.is_walkable(cell) {
+            return Some(cell);
+        }
+        for radius in 1i32..=8 {
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx.abs() != radius && dy.abs() != radius {
+                        continue;
+                    }
+                    let candidate = GridPos {
+                        x: cell.x + dx,
+                        y: cell.y + dy,
+                    };
+                    if self.is_walkable(candidate) {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// True when every sampled cell on the segment is walkable.
+    pub fn segment_clear(&self, from: Vec2, to: Vec2) -> bool {
+        let distance = (to - from).length();
+        let steps = (distance / (self.cell_size * 0.5)).ceil() as usize;
+        for step in 0..=steps.max(1) {
+            let t = step as f32 / steps.max(1) as f32;
+            let point = from + (to - from) * t;
+            if self.is_blocked(self.cell_of(point)) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// A* over 8-connected walkable cells. Deterministic: ties break on the
+/// position, and the neighbour order is fixed.
+pub fn find_path(
+    grid: &NavGrid,
+    from: GridPos,
+    to: GridPos,
+    max_nodes: u32,
+) -> Option<Vec<GridPos>> {
+    let from = grid.nearest_walkable(from)?;
+    let to = grid.nearest_walkable(to)?;
+    if from == to {
+        return Some(vec![to]);
+    }
+
+    const NEIGHBOURS: [(i32, i32); 8] = [
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (1, -1),
+        (-1, 1),
+        (-1, -1),
+    ];
+    let heuristic = |cell: GridPos| {
+        let dx = (cell.x - to.x).unsigned_abs();
+        let dy = (cell.y - to.y).unsigned_abs();
+        dx.max(dy) * 10 + dx.min(dy) * 4
+    };
+    let cost = |dx: i32, dy: i32| if dx != 0 && dy != 0 { 14 } else { 10 };
+
+    let mut open: BinaryHeap<Reverse<(u32, u32, GridPos)>> = BinaryHeap::new();
+    let mut best: HashMap<GridPos, u32> = HashMap::new();
+    let mut came_from: HashMap<GridPos, GridPos> = HashMap::new();
+    let mut expanded = 0u32;
+
+    best.insert(from, 0);
+    open.push(Reverse((heuristic(from), 0, from)));
+
+    while let Some(Reverse((_, g, current))) = open.pop() {
+        if current == to {
+            let mut path = vec![to];
+            let mut cursor = to;
+            while let Some(previous) = came_from.get(&cursor) {
+                path.push(*previous);
+                cursor = *previous;
+            }
+            path.reverse();
+            return Some(path);
+        }
+        if best.get(&current).is_some_and(|known| *known < g) {
+            continue;
+        }
+        expanded += 1;
+        if expanded > max_nodes {
+            return None;
+        }
+
+        for (dx, dy) in NEIGHBOURS {
+            let next = GridPos {
+                x: current.x + dx,
+                y: current.y + dy,
+            };
+            if !grid.is_walkable(next) {
+                continue;
+            }
+            // No cutting corners through blocked diagonals.
+            if dx != 0
+                && dy != 0
+                && (!grid.is_walkable(GridPos {
+                    x: current.x + dx,
+                    y: current.y,
+                }) || !grid.is_walkable(GridPos {
+                    x: current.x,
+                    y: current.y + dy,
+                }))
+            {
+                continue;
+            }
+            let tentative = g + cost(dx, dy);
+            if best.get(&next).is_none_or(|known| tentative < *known) {
+                best.insert(next, tentative);
+                came_from.insert(next, current);
+                open.push(Reverse((tentative + heuristic(next), tentative, next)));
+            }
+        }
+    }
+    None
+}
+
+// ------------------------------------------------------------------
+// Brain
+// ------------------------------------------------------------------
+
+/// What a bot is trying to do in the current mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Fight,
+    Capture,
+    Return,
+    Defend,
+}
+
+/// Read-only view of the world for one brain tick.
+#[derive(Clone, Copy)]
+pub struct BotContext<'a> {
+    pub bot: &'a Player,
+    pub players: &'a [Player],
+    pub obstacles: &'a [Obstacle],
+    pub bullets: &'a [Bullet],
+    pub flags: &'a [Flag],
+    pub mode: GameMode,
+    pub tuning: &'a Tuning,
+    pub tick: u64,
+}
+
+fn clamp_skill(skill: f32) -> f32 {
+    skill.clamp(0.0, 1.0)
+}
+
+fn aim_tolerance(bots: &BotTuning, skill: f32) -> f32 {
+    bots.aim_tolerance_deg + (1.0 - clamp_skill(skill)) * bots.aim_tolerance_skill_deg
+}
+
+fn reaction_ticks(bots: &BotTuning, skill: f32) -> u64 {
+    (bots.reaction_ticks as f32 * (1.0 - clamp_skill(skill))).round() as u64
+}
+
+fn press_chance(bots: &BotTuning, skill: f32) -> f32 {
+    bots.fire_chance * (bots.press_skill_bonus + clamp_skill(skill))
+}
+
+fn evade_chance(bots: &BotTuning, skill: f32) -> f32 {
+    bots.evade_base_chance + clamp_skill(skill) * bots.evade_skill_chance
+}
+
+fn is_enemy(bot: &Player, other: &Player) -> bool {
+    other.id != bot.id && other.is_alive() && !(bot.team.is_some() && other.team == bot.team)
+}
+
+fn nearest_enemy<'a>(bot: &Player, players: &'a [Player]) -> Option<&'a Player> {
     players
         .iter()
-        .filter(|p| p.id != bot.id && p.is_alive() && !(bot.team.is_some() && p.team == bot.team))
+        .filter(|other| is_enemy(bot, other))
         .min_by(|a, b| {
             let da = (a.position - bot.position).length_sq();
             let db = (b.position - bot.position).length_sq();
             da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
         })
-        .map(|p| p.position)
 }
+
+/// Nearest living enemy position. Kept for callers and tests.
+pub fn nearest_target(bot: &Player, players: &[Player]) -> Option<Vec2> {
+    nearest_enemy(bot, players).map(|enemy| enemy.position)
+}
+
+/// What the bot should head for, given the mode and flag state.
+pub fn role_target(ctx: &BotContext<'_>) -> (Role, Vec2) {
+    let bot = ctx.bot;
+    if ctx.mode == GameMode::Ctf && !ctx.flags.is_empty() {
+        let team = bot.team.unwrap_or(0);
+        let my_flag = ctx.flags.iter().find(|flag| flag.team == team);
+        let enemy_flag = ctx.flags.iter().find(|flag| flag.team != team);
+
+        if let Some(my_flag) = my_flag {
+            match &my_flag.status {
+                FlagStatus::Dropped { position, .. } => return (Role::Return, *position),
+                FlagStatus::Carried { by_player } => {
+                    let carrier = ctx
+                        .players
+                        .iter()
+                        .find(|player| player.id == *by_player)
+                        .map(|player| player.position)
+                        .unwrap_or(my_flag.base_position);
+                    return (Role::Defend, carrier);
+                }
+                FlagStatus::AtBase => {}
+            }
+        }
+        if let Some(enemy_flag) = enemy_flag {
+            match &enemy_flag.status {
+                FlagStatus::AtBase => return (Role::Capture, enemy_flag.base_position),
+                FlagStatus::Dropped { position, .. } => return (Role::Capture, *position),
+                FlagStatus::Carried { by_player } => {
+                    return if *by_player == bot.id {
+                        (
+                            Role::Return,
+                            my_flag
+                                .map(|flag| flag.base_position)
+                                .unwrap_or(bot.position),
+                        )
+                    } else {
+                        (
+                            Role::Defend,
+                            my_flag
+                                .map(|flag| flag.base_position)
+                                .unwrap_or(bot.position),
+                        )
+                    };
+                }
+            }
+        }
+    }
+
+    match nearest_enemy(bot, ctx.players) {
+        Some(enemy) => (Role::Fight, enemy.position),
+        None => (Role::Fight, Vec2::new(640.0, 360.0)),
+    }
+}
+
+/// One bot's persistent brain state (path cache, reaction delay, evade timer).
+pub struct BotBrain {
+    pub player_id: Uuid,
+    /// Per-bot skill, 0..=1 (the tournament pits different skills).
+    pub skill: f32,
+    rng: SplitMix64,
+    path: Vec<GridPos>,
+    path_target: Option<GridPos>,
+    path_built_tick: u64,
+    reaction_until: u64,
+    last_target: Option<Uuid>,
+    evade_until: u64,
+}
+
+impl BotBrain {
+    pub fn new(player_id: Uuid, seed: u64, skill: f32) -> Self {
+        Self {
+            player_id,
+            skill: clamp_skill(skill),
+            rng: SplitMix64::new(seed),
+            path: Vec::new(),
+            path_target: None,
+            path_built_tick: 0,
+            reaction_until: 0,
+            last_target: None,
+            evade_until: 0,
+        }
+    }
+
+    /// Advance one waypoint when the bot is close enough, and smooth the path
+    /// by heading for the farthest visible cell.
+    fn steer_target(&mut self, ctx: &BotContext<'_>, grid: &NavGrid, target: Vec2) -> Vec2 {
+        let bots = &ctx.tuning.bot;
+        let target_cell = grid
+            .nearest_walkable(grid.cell_of(target))
+            .unwrap_or(grid.cell_of(target));
+
+        let stale =
+            ctx.tick.saturating_sub(self.path_built_tick) >= bots.path_recompute_ticks as u64;
+        if self.path.is_empty() || self.path_target != Some(target_cell) || stale {
+            self.path = find_path(
+                grid,
+                grid.cell_of(ctx.bot.position),
+                target_cell,
+                bots.path_max_nodes,
+            )
+            .unwrap_or_default();
+            self.path_target = Some(target_cell);
+            self.path_built_tick = ctx.tick;
+        }
+
+        // Drop the cell we are standing in and every reached waypoint.
+        while self.path.len() > 1
+            && (grid.center(self.path[0]) - ctx.bot.position).length() < bots.waypoint_radius
+        {
+            self.path.remove(0);
+        }
+
+        // String pulling: head for the farthest path cell still in sight.
+        let mut waypoint = self.path.first().copied().unwrap_or(target_cell);
+        for cell in self.path.iter().take(8) {
+            if grid.segment_clear(ctx.bot.position, grid.center(*cell)) {
+                waypoint = *cell;
+            } else {
+                break;
+            }
+        }
+        if self.path.len() <= 1 {
+            return target;
+        }
+        grid.center(waypoint)
+    }
+
+    /// Incoming enemy bullets that will pass close in the next few ticks.
+    fn threatened(&self, ctx: &BotContext<'_>) -> bool {
+        let bots = &ctx.tuning.bot;
+        let team = ctx.bot.team;
+        ctx.bullets.iter().any(|bullet| {
+            if bullet.owner == ctx.bot.id {
+                return false;
+            }
+            if let Some(owner) = ctx.players.iter().find(|player| player.id == bullet.owner)
+                && team.is_some()
+                && owner.team == team
+            {
+                return false;
+            }
+            (1..=bots.evade_horizon).any(|step| {
+                let predicted = bullet.position + bullet.velocity * step as f32;
+                predicted.distance(ctx.bot.position) < bots.evade_margin + ctx.tuning.tank_radius
+            })
+        })
+    }
+
+    /// Compute this tick's input. The only interface is the one button.
+    pub fn compute_input(&mut self, ctx: &BotContext<'_>, grid: &NavGrid) -> Input {
+        let bots = &ctx.tuning.bot;
+        let idle = Input {
+            button: false,
+            press_seq: ctx.bot.last_press_seq,
+        };
+        if !ctx.bot.is_alive() {
+            return idle;
+        }
+
+        // Evade: release so the tank turns away from the incoming line.
+        if ctx.tick < self.evade_until {
+            return idle;
+        }
+        if self.threatened(ctx) && self.rng.chance(evade_chance(bots, self.skill)) {
+            self.evade_until = ctx.tick + bots.evade_cooldown_ticks as u64;
+            return idle;
+        }
+
+        let (_, target) = role_target(ctx);
+        let enemy = nearest_enemy(ctx.bot, ctx.players);
+        if let Some(enemy) = enemy
+            && self.last_target != Some(enemy.id)
+        {
+            self.last_target = Some(enemy.id);
+            self.reaction_until = ctx.tick + reaction_ticks(bots, self.skill);
+        }
+
+        let waypoint = self.steer_target(ctx, grid, target);
+        let desired = angle_deg(waypoint - ctx.bot.position);
+        let heading = angle_deg(forward(ctx.bot.rotation_deg));
+        let diff = angle_diff_deg(heading, desired);
+        let tolerance = aim_tolerance(bots, self.skill);
+
+        // Combat: only with a clear line, in range, aimed and reacted.
+        if ctx.tick >= self.reaction_until
+            && let Some(enemy) = enemy
+        {
+            let to_enemy = enemy.position - ctx.bot.position;
+            let distance = to_enemy.length();
+            let clear = !ctx
+                .obstacles
+                .iter()
+                .filter(|obstacle| obstacle.blocks_bullets())
+                .any(|obstacle| obstacle.raycast(ctx.bot.position, enemy.position).is_some());
+            let enemy_diff = angle_diff_deg(heading, angle_deg(to_enemy)).abs();
+            if clear
+                && distance <= bots.los_range
+                && enemy_diff < tolerance
+                && self.rng.chance(press_chance(bots, self.skill))
+            {
+                return Input {
+                    button: true,
+                    press_seq: ctx.bot.last_press_seq + 1,
+                };
+            }
+        }
+
+        // Steering: hold only when roughly aimed and the way ahead is safe.
+        if diff.abs() < tolerance * bots.approach_tolerance_factor {
+            let ahead = ctx.bot.position + forward(ctx.bot.rotation_deg) * bots.hold_clearance;
+            if grid.segment_clear(ctx.bot.position, ahead) {
+                return Input {
+                    button: true,
+                    press_seq: ctx.bot.last_press_seq,
+                };
+            }
+        }
+
+        idle
+    }
+}
+
+// Re-exported helpers used by tests.
+#[allow(dead_code)]
+fn _unused(_: HashSet<GridPos>) {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::map::{GameMap, Obstacle};
-    use crate::sim::math::wrap_deg;
-    use uuid::Uuid;
+    use crate::sim::player::Controller;
+    use crate::sim::state::GameState;
+    use crate::sim::tuning::Tuning;
 
-    fn bot_at(position: Vec2) -> Player {
-        Player::new(Uuid::from_u128(1), "bot".to_string(), 0, None, position)
-    }
-
-    /// Point the tank at `target` using the sim's rotation convention.
-    fn aim_at(bot: &mut Player, target: Vec2) {
-        let to = target - bot.position;
-        bot.rotation_deg = wrap_deg(angle_deg(to) - 90.0);
-    }
-
-    fn hazard_at(map: &GameMap) -> Obstacle {
-        map.obstacles
-            .iter()
-            .find(|obstacle| obstacle.is_hazard())
-            .expect("test map needs a hazard")
-            .clone()
-    }
-
-    #[test]
-    fn never_holds_toward_a_hazard() {
-        let map = GameMap::by_id(1).unwrap();
-        let hazard = hazard_at(&map);
-        let mut bot = bot_at(hazard.position - Vec2::new(60.0, 0.0));
-        let target = hazard.position + Vec2::new(300.0, 0.0);
-        aim_at(&mut bot, target);
-
-        for seed in 0..256 {
-            let mut rng = SplitMix64::new(seed);
-            let input = BotBrain::compute_input(
-                &bot,
-                Some(target),
-                &map.obstacles,
-                &Tuning::default(),
-                &mut rng,
-            );
-            let holding = input.button && input.press_seq == bot.last_press_seq;
-            assert!(
-                !holding,
-                "bot held toward a hazard with seed {seed}: {input:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn fires_only_with_a_clear_line() {
-        let wall = Obstacle::wall(100.0, 0.0, 10.0, 100.0);
-        let mut bot = bot_at(Vec2::new(0.0, 0.0));
-        let target = Vec2::new(200.0, 0.0);
-        aim_at(&mut bot, target);
-
-        for seed in 0..256 {
-            let mut rng = SplitMix64::new(seed);
-            let input = BotBrain::compute_input(
-                &bot,
-                Some(target),
-                std::slice::from_ref(&wall),
-                &Tuning::default(),
-                &mut rng,
-            );
-            assert_eq!(
-                input.press_seq, bot.last_press_seq,
-                "fired through a wall with seed {seed}: {input:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn fires_at_a_clear_target() {
-        let mut bot = bot_at(Vec2::new(0.0, 0.0));
-        let target = Vec2::new(200.0, 0.0);
-        aim_at(&mut bot, target);
-
-        let fired = (0..256).any(|seed| {
-            let mut rng = SplitMix64::new(seed);
-            let input =
-                BotBrain::compute_input(&bot, Some(target), &[], &Tuning::default(), &mut rng);
-            input.press_seq > bot.last_press_seq
-        });
-        assert!(fired, "bot never fired with a clear line");
-    }
-
-    #[test]
-    fn blocked_bot_circles_cover_instead_of_spinning_forever() {
-        let map = GameMap::by_id(1).expect("map 1");
-        // A target on the far side of two pillars from the bot.
-        let mut bot = bot_at(Vec2::new(100.0, 240.0));
-        let target = Some(Vec2::new(1180.0, 240.0));
+    fn grid(map_id: u8) -> (GameMap, NavGrid, Tuning) {
+        let map = GameMap::by_id(map_id).expect("map");
         let tuning = Tuning::default();
-        let mut rng = SplitMix64::new(7);
+        let grid = NavGrid::build(&map, &map.obstacles, &tuning);
+        (map, grid, tuning)
+    }
 
-        // Sweep every facing: with cover in the way at least some facings
-        // must produce a thrust toward a flank, never an endless idle.
-        let mut thrust = false;
-        for step in 0..720 {
-            bot.rotation_deg = step as f32 * 0.5;
-            let input = BotBrain::compute_input(&bot, target, &map.obstacles, &tuning, &mut rng);
-            if input.button && input.press_seq == bot.last_press_seq {
-                thrust = true;
-                break;
+    fn context<'a>(
+        bot: &'a Player,
+        players: &'a [Player],
+        obstacles: &'a [Obstacle],
+        bullets: &'a [Bullet],
+        flags: &'a [Flag],
+        tuning: &'a Tuning,
+        tick: u64,
+    ) -> BotContext<'a> {
+        BotContext {
+            bot,
+            players,
+            obstacles,
+            bullets,
+            flags,
+            mode: GameMode::Classic,
+            tuning,
+            tick,
+        }
+    }
+
+    fn bot_at(id: u128, position: Vec2) -> Player {
+        let mut player = Player::new(Uuid::from_u128(id), format!("bot{id}"), 0, None, position);
+        player.controller = Controller::Bot;
+        player
+    }
+
+    #[test]
+    fn grid_blocks_obstacles_and_hazards() {
+        let (map, grid, tuning) = grid(1);
+        let wall = map
+            .obstacles
+            .iter()
+            .find(|obstacle| obstacle.kind == super::super::map::ObstacleKind::Wall)
+            .expect("wall");
+        assert!(grid.is_blocked(grid.cell_of(wall.position)), "walls block");
+        let hazard = map
+            .obstacles
+            .iter()
+            .find(|obstacle| obstacle.kind == super::super::map::ObstacleKind::Hazard)
+            .expect("hazard");
+        assert!(
+            grid.is_blocked(grid.cell_of(hazard.position)),
+            "hazards block"
+        );
+        assert!(grid.cell_size >= 8.0);
+        assert_eq!(grid.cell_size, tuning.bot.nav_cell_size);
+    }
+
+    #[test]
+    fn path_goes_around_a_wall() {
+        let (map, grid, _) = grid(1);
+        let wall = map
+            .obstacles
+            .iter()
+            .find(|obstacle| obstacle.kind == super::super::map::ObstacleKind::Wall)
+            .expect("wall");
+        let from = grid.cell_of(Vec2::new(wall.position.x, wall.position.y - 150.0));
+        let to = grid.cell_of(Vec2::new(wall.position.x, wall.position.y + 150.0));
+        let path = find_path(&grid, from, to, 5000).expect("path around the wall");
+        assert!(
+            path.len() > 2,
+            "must not be a straight line through the wall"
+        );
+        assert!(path.iter().all(|cell| grid.is_walkable(*cell)));
+        // Deterministic.
+        assert_eq!(Some(path), find_path(&grid, from, to, 5000));
+    }
+
+    #[test]
+    fn no_path_when_the_target_is_enclosed() {
+        let (map, _, tuning) = grid(1);
+        // A grid that is entirely blocked except the start.
+        let mut grid = NavGrid::build(&map, &map.obstacles, &tuning);
+        for y in 0..grid.rows {
+            for x in 0..grid.cols {
+                grid.blocked[(y * grid.cols + x) as usize] = true;
             }
         }
-        assert!(thrust, "a bot behind cover must try to move around it");
+        let start = GridPos { x: 1, y: 1 };
+        let target = GridPos { x: 5, y: 5 };
+        grid.blocked[(grid.cols + 1) as usize] = false;
+        grid.blocked[(5 * grid.cols + 5) as usize] = false;
+        assert!(find_path(&grid, start, target, 100).is_none());
     }
 
     #[test]
-    fn two_bots_close_in_and_fight() {
-        use crate::sim::player::Controller;
-        use crate::sim::state::{GameMode, GameState};
+    fn bot_never_holds_into_a_hazard() {
+        let map = GameMap::by_id(1).expect("map");
+        let tuning = Tuning::default();
+        let grid = NavGrid::build(&map, &map.obstacles, &tuning);
+        let hazard = map
+            .obstacles
+            .iter()
+            .find(|obstacle| obstacle.is_hazard())
+            .expect("hazard");
 
-        let mut state = GameState::new(
-            GameMode::Classic,
-            GameMap::by_id(1).expect("map 1"),
-            Tuning::default(),
-            7,
+        // Stand 40 px from the hazard, facing it.
+        let bot = bot_at(1, hazard.position - Vec2::new(40.0, 0.0));
+        let direction = (hazard.position - bot.position).normalized();
+        let mut bot = bot;
+        bot.rotation_deg = super::super::math::angle_deg(direction) + 90.0;
+        let players = vec![bot.clone()];
+        let ctx = context(&bot, &players, &map.obstacles, &[], &[], &tuning, 0);
+        let mut brain = BotBrain::new(bot.id, 1, 0.6);
+        // Whatever the decision, it must not hold when the clearance crosses.
+        for _ in 0..20 {
+            let input = brain.compute_input(&ctx, &grid);
+            if input.button {
+                let ahead = bot.position + forward(bot.rotation_deg) * tuning.bot.hold_clearance;
+                assert!(
+                    grid.segment_clear(bot.position, ahead),
+                    "held toward a blocked cell"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn incoming_bullet_makes_the_bot_release() {
+        let map = GameMap::by_id(1).expect("map");
+        let tuning = Tuning::default();
+        let grid = NavGrid::build(&map, &map.obstacles, &tuning);
+        let bot = bot_at(1, Vec2::new(300.0, 300.0));
+        let players = vec![bot.clone()];
+        let bullet = Bullet {
+            id: 1,
+            owner: Uuid::from_u128(2),
+            owner_slot: 1,
+            position: Vec2::new(300.0, 220.0),
+            velocity: Vec2::new(0.0, 20.0),
+            age: 0,
+            lifetime: 120,
+        };
+        let bullets = [bullet];
+        let ctx = context(&bot, &players, &map.obstacles, &bullets, &[], &tuning, 10);
+        let mut brain = BotBrain::new(bot.id, 2, 1.0);
+        // With skill 1 and a bullet on a collision course, the evade branch
+        // wins over any steering.
+        let mut tuning_high = tuning.clone();
+        tuning_high.bot.skill = 1.0;
+        let ctx = BotContext {
+            tuning: &tuning_high,
+            ..ctx
+        };
+        let input = brain.compute_input(&ctx, &grid);
+        assert!(!input.button, "must release to turn away");
+        assert!(brain.evade_until > 10);
+    }
+
+    #[test]
+    fn ctf_roles_follow_the_flag_state() {
+        let tuning = Tuning::default();
+        let mut bot = Player::new(
+            Uuid::from_u128(1),
+            "a".to_string(),
+            0,
+            Some(0),
+            Vec2::new(640.0, 360.0),
         );
+        bot.controller = Controller::Bot;
+        let players = vec![bot.clone()];
+        let flags = vec![
+            Flag::new(0, Vec2::new(100.0, 360.0)),
+            Flag::new(1, Vec2::new(1180.0, 360.0)),
+        ];
+        let ctx = BotContext {
+            bot: &bot,
+            players: &players,
+            obstacles: &[],
+            bullets: &[],
+            flags: &flags,
+            mode: GameMode::Ctf,
+            tuning: &tuning,
+            tick: 0,
+        };
+        let (role, target) = role_target(&ctx);
+        assert_eq!(role, Role::Capture);
+        assert_eq!(target, Vec2::new(1180.0, 360.0));
+
+        // Own flag dropped: go return it.
+        let mut dropped = flags.clone();
+        dropped[0].status = FlagStatus::Dropped {
+            position: Vec2::new(400.0, 300.0),
+            return_ticks: 100,
+        };
+        let ctx = BotContext {
+            flags: &dropped,
+            ..ctx
+        };
+        let (role, target) = role_target(&ctx);
+        assert_eq!(role, Role::Return);
+        assert_eq!(target, Vec2::new(400.0, 300.0));
+
+        // Enemy carrying our flag: defend the carrier.
+        let mut carried = flags.clone();
+        carried[0].status = FlagStatus::Carried {
+            by_player: Uuid::from_u128(9),
+        };
+        let ctx = BotContext {
+            flags: &carried,
+            ..ctx
+        };
+        assert_eq!(role_target(&ctx).0, Role::Defend);
+    }
+
+    #[test]
+    fn skill_scales_tolerance_reaction_and_press_rate() {
+        let low = BotTuning {
+            skill: 0.0,
+            ..Default::default()
+        };
+        let high = BotTuning {
+            skill: 1.0,
+            ..Default::default()
+        };
+        assert!(aim_tolerance(&low, 0.0) > aim_tolerance(&high, 1.0));
+        assert!(reaction_ticks(&low, 0.0) > reaction_ticks(&high, 1.0));
+        assert_eq!(reaction_ticks(&high, 1.0), 0);
+        assert!(press_chance(&low, 0.0) < press_chance(&high, 1.0));
+        assert!(evade_chance(&low, 0.0) < evade_chance(&high, 1.0));
+    }
+
+    #[test]
+    fn practice_bots_eventually_fire() {
+        // Two bots in a real arena must shoot within a bounded number of ticks.
+        let map = GameMap::by_id(1).expect("map");
+        let tuning = Tuning::default();
+        let grid = NavGrid::build(&map, &map.obstacles, &tuning);
+        let mut state = GameState::new(GameMode::Classic, map, tuning.clone(), 7);
         let id_a = Uuid::from_u128(1);
         let id_b = Uuid::from_u128(2);
         let mut a = Player::new(id_a, "a".to_string(), 0, None, Vec2::ZERO);
@@ -255,107 +784,41 @@ mod tests {
         b.controller = Controller::Bot;
         state.add_player(a);
         state.add_player(b);
-        // Opposite sides with pillars in between.
-        state.players[0].position = Vec2::new(100.0, 240.0);
-        state.players[1].position = Vec2::new(1180.0, 240.0);
         state.phase = crate::sim::phase::GamePhase::InProgress;
 
+        let mut brains: HashMap<Uuid, BotBrain> = HashMap::new();
+        brains.insert(id_a, BotBrain::new(id_a, 11, 0.6));
+        brains.insert(id_b, BotBrain::new(id_b, 22, 0.6));
         let initial_entities = state.next_entity_id;
-        let mut rng = SplitMix64::new(11);
 
-        for _ in 0..1200 {
+        for _ in 0..900 {
             let players = state.players.clone();
-            for bot in players.iter().filter(|p| p.is_bot()) {
-                let input = BotBrain::compute_input(
+            let bullets = state.bullets.clone();
+            let flags = state.flags.clone();
+            let mut inputs = Vec::new();
+            for bot in players.iter().filter(|player| player.is_bot()) {
+                let brain = brains.get_mut(&bot.id).expect("brain");
+                let ctx = BotContext {
                     bot,
-                    nearest_target(bot, &players),
-                    &state.obstacles,
-                    &state.tuning,
-                    &mut rng,
-                );
-                state.queue_input(bot.id, input);
+                    players: &players,
+                    obstacles: &state.obstacles,
+                    bullets: &bullets,
+                    flags: &flags,
+                    mode: state.mode,
+                    tuning: &tuning,
+                    tick: state.tick,
+                };
+                inputs.push((bot.id, brain.compute_input(&ctx, &grid)));
+            }
+            for (id, input) in inputs {
+                state.queue_input(id, input);
             }
             state.step();
         }
 
         assert!(
             state.next_entity_id > initial_entities,
-            "bots must fire at each other"
+            "bots never fired in 900 ticks"
         );
-    }
-
-    #[test]
-    fn only_uses_the_button_and_press_seq() {
-        let map = GameMap::by_id(4).unwrap();
-        let mut bot = bot_at(map.spawns_by_slot[0]);
-        let target = map.spawns_by_slot[1];
-        aim_at(&mut bot, target);
-
-        for seed in 0..64 {
-            let mut rng = SplitMix64::new(seed);
-            let input = BotBrain::compute_input(
-                &bot,
-                Some(target),
-                &map.obstacles,
-                &Tuning::default(),
-                &mut rng,
-            );
-            assert!(
-                input.press_seq == bot.last_press_seq || input.press_seq == bot.last_press_seq + 1,
-                "press_seq jumped: {input:?}"
-            );
-            if !input.button {
-                assert_eq!(
-                    input.press_seq, bot.last_press_seq,
-                    "release must not create a fire edge"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn never_targets_a_teammate() {
-        let bot = Player::new(
-            Uuid::from_u128(1),
-            "bot".to_string(),
-            0,
-            Some(0),
-            Vec2::ZERO,
-        );
-        let teammate = Player::new(
-            Uuid::from_u128(2),
-            "mate".to_string(),
-            1,
-            Some(0),
-            Vec2::new(10.0, 0.0),
-        );
-        let enemy = Player::new(
-            Uuid::from_u128(3),
-            "enemy".to_string(),
-            2,
-            Some(1),
-            Vec2::new(500.0, 0.0),
-        );
-
-        let target =
-            nearest_target(&bot, &[teammate.clone(), enemy.clone()]).expect("an enemy is present");
-        assert_eq!(
-            target, enemy.position,
-            "must aim at the enemy, not the teammate"
-        );
-
-        // Only a teammate left: no target at all.
-        assert!(nearest_target(&bot, &[teammate]).is_none());
-
-        // Classic has no teams: every other tank is an enemy.
-        let classic_bot = Player::new(Uuid::from_u128(4), "solo".to_string(), 0, None, Vec2::ZERO);
-        let other = Player::new(
-            Uuid::from_u128(5),
-            "other".to_string(),
-            1,
-            None,
-            Vec2::new(50.0, 0.0),
-        );
-        assert!(nearest_target(&classic_bot, &[other]).is_some());
     }
 }

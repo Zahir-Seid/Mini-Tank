@@ -54,6 +54,9 @@ pub enum ClientMessage {
 }
 
 /// Messages the server sends to clients
+// Protocol messages are short-lived; boxing the room payload would reshape
+// every match arm for a marginal memory win.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]

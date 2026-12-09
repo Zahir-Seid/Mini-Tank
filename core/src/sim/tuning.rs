@@ -82,6 +82,34 @@ pub struct BotTuning {
     pub approach_chance: f32,
     /// Forward look-ahead checked for hazards while approaching.
     pub hazard_lookahead: f32,
+
+    // ---- navigation (Bots v2) ----
+    /// Navigation grid cell size, in world pixels.
+    pub nav_cell_size: f32,
+    /// Recompute the A* path at most this often.
+    pub path_recompute_ticks: u32,
+    /// A* expansion cap (keeps a tick bounded).
+    pub path_max_nodes: u32,
+    /// A waypoint counts as reached within this distance.
+    pub waypoint_radius: f32,
+    /// Never hold when this far ahead crosses a hazard or a blocked cell.
+    pub hold_clearance: f32,
+    /// Longest firing distance with a clear line.
+    pub los_range: f32,
+    /// Reaction delay in ticks at skill 0 (shrinks with skill).
+    pub reaction_ticks: u32,
+    /// Clearance used when predicting incoming bullets.
+    pub evade_margin: f32,
+    /// Ticks of bullet motion predicted for evasion.
+    pub evade_horizon: u32,
+    /// Ticks spent released after deciding to evade.
+    pub evade_cooldown_ticks: u32,
+    /// Press-rate factor added to skill.
+    pub press_skill_bonus: f32,
+    /// Evade chance at skill 0.
+    pub evade_base_chance: f32,
+    /// Extra evade chance at skill 1.
+    pub evade_skill_chance: f32,
 }
 
 impl Default for BotTuning {
@@ -95,6 +123,19 @@ impl Default for BotTuning {
             approach_tolerance_factor: 2.0,
             approach_chance: 0.6,
             hazard_lookahead: 60.0,
+            nav_cell_size: 32.0,
+            path_recompute_ticks: 8,
+            path_max_nodes: 3000,
+            waypoint_radius: 24.0,
+            hold_clearance: 60.0,
+            los_range: 720.0,
+            reaction_ticks: 10,
+            evade_margin: 28.0,
+            evade_horizon: 6,
+            evade_cooldown_ticks: 8,
+            press_skill_bonus: 0.3,
+            evade_base_chance: 0.25,
+            evade_skill_chance: 0.75,
         }
     }
 }
