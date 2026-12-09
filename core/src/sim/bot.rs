@@ -91,10 +91,13 @@ impl BotBrain {
 
         // Close in when far, or whenever cover blocks the shot.
         let wants_distance = blocked || dist > bots.approach_distance;
+        // Once a bot starts thrusting, keep holding while it stays aimed:
+        // velocity is zeroed on every release, so a per-tick coin flip would
+        // stutter one-tick bursts instead of moving.
         if wants_distance
             && diff.abs() < tolerance * bots.approach_tolerance_factor
             && !hazard_ahead
-            && rng.chance(bots.approach_chance)
+            && (bot.held || rng.chance(bots.approach_chance))
         {
             // Approach without a new press edge.
             return Input {
