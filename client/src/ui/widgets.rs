@@ -64,6 +64,7 @@ pub fn login_field(
     actions: &UiActions,
 ) {
     let actions = actions.clone();
+    let submit_actions = actions.clone();
     ui.element()
         .width(grow!())
         .height(fixed!(40.0))
@@ -81,7 +82,13 @@ pub fn login_field(
                         value: text.to_string(),
                     })
                 });
-            if password { input.password() } else { input }
+            if password {
+                input.password().on_submit(move |_| {
+                    submit_actions.push(Action::LoginSubmitted);
+                })
+            } else {
+                input
+            }
         })
         .empty();
 }

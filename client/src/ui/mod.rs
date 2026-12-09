@@ -52,3 +52,49 @@ pub fn build(ui: &mut Ui<'_, ()>, app: &AppState) -> UiActions {
     }
     actions
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::AppState;
+    use crate::app::screen::Screen;
+    use ply_engine::math::{Dimensions, Vector2};
+    use ply_engine::render_commands::RenderCommandConfig;
+
+    /// A pointer press on the Log in button must reach the reducer.
+    #[test]
+    fn login_button_emits_an_action() {
+        let mut ply = Ply::<()>::new_headless(Dimensions::new(1100.0, 760.0));
+        ply.set_measure_text_function(|_, _| Dimensions::new(120.0, 20.0));
+
+        let app = AppState {
+            screen: Screen::Login,
+            ..Default::default()
+        };
+
+        let actions = {
+            let mut ui = ply.begin();
+            let actions = build(&mut ui, &app);
+            let commands = ui.eval();
+
+            let label = commands
+                .iter()
+                .find(|command| {
+                    matches!(&command.config, RenderCommandConfig::Text(text) if text.text == "Log in")
+                })
+                .expect("login button label is laid out");
+            let box_ = label.bounding_box;
+            let position = Vector2::new(box_.x + box_.width / 2.0, box_.y + box_.height / 2.0);
+            ply.pointer_state(position, true);
+            actions
+        };
+
+        assert!(
+            actions
+                .drain()
+                .iter()
+                .any(|action| matches!(action, Action::LoginSubmitted)),
+            "the Log in button did not emit LoginSubmitted"
+        );
+    }
+}

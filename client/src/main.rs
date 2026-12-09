@@ -154,6 +154,7 @@ async fn main() {
         };
         let mut effects = Vec::new();
         for action in ui_actions.drain() {
+            println!("ui action: {action:?}");
             effects.extend(reduce(&mut app, action));
         }
         drain(effects, &mut app, &mut net, storage.as_ref()).await;
