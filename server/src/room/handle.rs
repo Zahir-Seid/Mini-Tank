@@ -121,6 +121,27 @@ impl RoomHandle {
             .await
     }
 
+    /// Claim a reservation (or accept a newer socket for an existing seat)
+    /// when a connection re-attaches. Returns true if a reservation was
+    /// consumed and the player was just seated.
+    pub async fn claim_seat(
+        &self,
+        player_id: Uuid,
+        username: String,
+        conn_id: u64,
+    ) -> AppResult<bool> {
+        let (reply, rx) = oneshot::channel();
+        self.send(RoomCommand::ClaimSeat {
+            player_id,
+            username,
+            conn_id,
+            reply,
+        })
+        .await?;
+        rx.await
+            .map_err(|_| AppError::RoomNotFound(self.room_id.to_string()))?
+    }
+
     pub async fn reconnect(&self, player_id: Uuid, conn_id: u64) -> AppResult<()> {
         self.send(RoomCommand::Reconnect { player_id, conn_id })
             .await

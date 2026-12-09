@@ -25,9 +25,6 @@ async fn clear_queue(state: &AppState, mode: &str) {
         .await;
 }
 
-/// Serializes tests that share the per-mode Redis queues.
-static QUEUE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 fn message_type(json: &str) -> String {
     serde_json::from_str::<serde_json::Value>(json)
         .ok()
@@ -79,7 +76,7 @@ async fn two_ws_clients_get_match_found_then_snapshots() {
         return;
     };
 
-    let _queue_guard = QUEUE_LOCK.lock().await;
+    let _queue_guard = crate::test_support::QUEUE_LOCK.lock().await;
 
     let mode = "classic_2";
     clear_queue(&state, mode).await;
@@ -167,7 +164,7 @@ async fn join_queue_rejects_a_player_already_in_a_live_room() {
         return;
     };
 
-    let _queue_guard = QUEUE_LOCK.lock().await;
+    let _queue_guard = crate::test_support::QUEUE_LOCK.lock().await;
 
     let mode = "classic_2";
     clear_queue(&state, mode).await;
@@ -235,7 +232,7 @@ async fn concurrent_queue_joins_to_two_modes_leave_one_winner() {
         return;
     };
 
-    let _queue_guard = QUEUE_LOCK.lock().await;
+    let _queue_guard = crate::test_support::QUEUE_LOCK.lock().await;
 
     let player = Uuid::new_v4();
     for mode in ["classic_2", "ctf_2v2"] {
@@ -421,7 +418,7 @@ async fn unclaimed_reserved_seats_release_their_state_keys() {
         return;
     };
 
-    let _queue_guard = QUEUE_LOCK.lock().await;
+    let _queue_guard = crate::test_support::QUEUE_LOCK.lock().await;
     let mode = "classic_2";
     clear_queue(&state, mode).await;
 

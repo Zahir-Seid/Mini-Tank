@@ -18,6 +18,17 @@ pub enum RoomCommand {
         conn_id: u64,
         reply: oneshot::Sender<Result<(), AppError>>,
     },
+    /// Attach a reconnecting socket without double-claiming: if the player is
+    /// already seated, record the connection id (the caller then sends
+    /// `room_state` and `Reconnect`); if the player only holds a matchmaking
+    /// reservation, claim it and seat them. `claimed` is true when a
+    /// reservation was consumed.
+    ClaimSeat {
+        player_id: Uuid,
+        username: String,
+        conn_id: u64,
+        reply: oneshot::Sender<Result<bool, AppError>>,
+    },
     /// Seat a server-controlled tank (timeout filler / host start).
     /// Host-only: fill empty seats with bots and start the countdown.
     StartRoom {

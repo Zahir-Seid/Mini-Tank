@@ -94,17 +94,36 @@ async fn handle_socket(socket: WebSocket, state: AppState, player_id: Uuid, user
 
     info!(player_id = %player_id, conn_id, "WebSocket connection established");
 
-    // If this player already belongs to a room, re-attach them.
+    // If this player already belongs to a room, re-attach them. A socket that
+    // reconnects after a match formed but before it claimed its seat must claim
+    // the reservation here, otherwise the seat is handed to a bot while the
+    // client is attached to the room.
     if let Ok(Some(value)) = MatchmakingQueue::new(state.redis.clone())
         .get_player_state(player_id)
         .await
         && let Some(PlayerState::Room(room_id)) = PlayerState::parse(&value)
         && let Ok(handle) = state.room_manager.get(room_id).await
-        && attach_room(&mut sender, &handle, &mut current_room_id, &mut snapshot_rx).await
     {
-        // The room broadcasts `player_reconnect` to everyone, including us.
-        let _ = handle.reconnect(player_id, conn_id).await;
-        info!(player_id = %player_id, room_id = %room_id, "Reconnected to room");
+        match handle
+            .claim_seat(player_id, username.clone(), conn_id)
+            .await
+        {
+            Ok(claimed) => {
+                attach_room(&mut sender, &handle, &mut current_room_id, &mut snapshot_rx).await;
+                if !claimed {
+                    // Already seated: room_state goes first, then the
+                    // player_reconnect broadcast.
+                    let _ = handle.reconnect(player_id, conn_id).await;
+                }
+                info!(player_id = %player_id, room_id = %room_id, claimed, "Re-attached to room");
+            }
+            Err(error) => {
+                warn!(player_id = %player_id, room_id = %room_id, error = %error, "Re-attach failed");
+                let err = ServerMessage::error(router::ws_error_code(&error), error.to_string())
+                    .to_json();
+                let _ = sender.send(Message::Text(err.into())).await;
+            }
+        }
     }
 
     let mut bucket = TokenBucket::new(WS_MESSAGE_RATE_PER_SEC, WS_MESSAGE_BURST);

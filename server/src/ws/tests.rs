@@ -265,3 +265,111 @@ async fn host_gets_room_state_after_room_created() {
     assert_eq!(second["type"], "room_state");
     assert_eq!(second["state"]["room_id"], first["room_id"]);
 }
+
+/// A player whose socket closes after a match formed (but before claiming the
+/// seat) must land in the room when it reconnects inside the reservation
+/// window. The close races with `room:<id>` being written, so cleanup must not
+/// release that assignment.
+#[tokio::test]
+async fn reconnect_before_claiming_keeps_the_reserved_seat() {
+    use crate::matchmaking::queue::{MatchmakingQueue, PlayerState};
+    use crate::matchmaking::service;
+
+    let Some(state) = test_state().await else {
+        eprintln!("skipping: Redis unavailable");
+        return;
+    };
+
+    let _queue_guard = crate::test_support::QUEUE_LOCK.lock().await;
+
+    let mut redis = state.redis.clone();
+    let _ = redis::cmd("DEL")
+        .arg("matchmaking:classic_2")
+        .arg("matchmaking:classic_2:since")
+        .arg("matchmaking:classic_2:names")
+        .query_async::<i64>(&mut redis)
+        .await;
+
+    let player = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    service::join_queue(&state, player, "reconnecter", "classic_2")
+        .await
+        .expect("player queues");
+    let outcome = service::join_queue(&state, other, "other", "classic_2")
+        .await
+        .expect("other queues");
+    let formed = outcome.match_found.expect("match formed");
+    let room_id = formed.room_id;
+
+    // The socket closes while the client is still queued: the gateway sees no
+    // current room and runs the queue cleanup.
+    service::leave_all_queues(&state, player)
+        .await
+        .expect("queue cleanup");
+
+    let mut queue = MatchmakingQueue::new(state.redis.clone());
+    let assignment = queue
+        .get_player_state(player)
+        .await
+        .expect("state readable")
+        .expect("assignment must survive queue cleanup");
+    assert_eq!(
+        PlayerState::parse(&assignment),
+        Some(PlayerState::Room(room_id)),
+        "cleanup must not release a room assignment"
+    );
+
+    // Reconnect: the gateway auto-reattaches from player:{id}:state.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let app = crate::build_router(state.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let ticket = mint_ticket(&state, player).await;
+    let mut stream = handshake(addr, &ticket).await;
+
+    let mut room_state = None;
+    for _ in 0..10 {
+        let text = tokio::time::timeout(Duration::from_secs(5), read_text_frame(&mut stream))
+            .await
+            .expect("frame timeout");
+        let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+        if value["type"] == "room_state" {
+            room_state = Some(value);
+            break;
+        }
+    }
+    let room_state = room_state.expect("room_state on reconnect");
+
+    let seated = room_state["state"]["players"]
+        .as_array()
+        .expect("players array")
+        .iter()
+        .any(|p| p["id"] == player.to_string());
+    assert!(
+        seated,
+        "reconnect must claim the reservation instead of leaving a ghost: {room_state}"
+    );
+
+    // Cleanup.
+    if let Ok(handle) = state.room_manager.get(room_id).await {
+        let _ = handle.shutdown().await;
+    }
+    let _ = queue
+        .release_player_state(player, &PlayerState::in_room(room_id))
+        .await;
+    let _ = queue
+        .release_player_state(other, &PlayerState::in_room(room_id))
+        .await;
+    let _ = redis::cmd("DEL")
+        .arg("matchmaking:classic_2")
+        .arg("matchmaking:classic_2:since")
+        .arg("matchmaking:classic_2:names")
+        .query_async::<i64>(&mut redis)
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}

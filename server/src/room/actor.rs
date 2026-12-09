@@ -172,6 +172,12 @@ impl RoomActor {
                 conn_id,
                 reply,
             } => self.handle_join(player_id, username, via_invite, conn_id, reply),
+            RoomCommand::ClaimSeat {
+                player_id,
+                username,
+                conn_id,
+                reply,
+            } => self.handle_claim_seat(player_id, username, conn_id, reply),
             RoomCommand::StartRoom { player_id, reply } => self.handle_start_room(player_id, reply),
             RoomCommand::Input {
                 player_id,
@@ -255,6 +261,40 @@ impl RoomActor {
         self.seat_player(player_id, username, Controller::Human);
         self.had_humans = true;
         let _ = reply.send(Ok(()));
+    }
+
+    /// Re-attach path: a reserved player becomes seated, an existing seat only
+    /// accepts the newer connection id. Returns true if a reservation was
+    /// claimed (the caller does not need a `Reconnect` broadcast then).
+    fn handle_claim_seat(
+        &mut self,
+        player_id: Uuid,
+        username: String,
+        conn_id: u64,
+        reply: oneshot::Sender<Result<bool, AppError>>,
+    ) {
+        if self.state.get_player_mut(player_id).is_some() {
+            if !self.accept_conn(player_id, conn_id) {
+                let _ = reply.send(Err(AppError::Unauthorized));
+                return;
+            }
+            let _ = reply.send(Ok(false));
+            return;
+        }
+
+        if self.state.players.len() >= self.config.max_players {
+            let _ = reply.send(Err(AppError::RoomFull));
+            return;
+        }
+        if !self.reservations.claim(player_id) {
+            let _ = reply.send(Err(AppError::Unauthorized));
+            return;
+        }
+
+        self.accept_conn(player_id, conn_id);
+        self.seat_player(player_id, username, Controller::Human);
+        self.had_humans = true;
+        let _ = reply.send(Ok(true));
     }
 
     /// Host-only early start: fill every empty seat with a bot, then run the

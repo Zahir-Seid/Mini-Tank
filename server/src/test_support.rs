@@ -49,3 +49,6 @@ pub async fn test_state_with(config: Config) -> Option<AppState> {
         connections: ConnectionRegistry::new(),
     })
 }
+
+/// Serializes tests that share the per-mode Redis matchmaking queues.
+pub static QUEUE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
