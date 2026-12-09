@@ -10,19 +10,23 @@ RUN apt-get update && apt-get install -y \
     libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy manifests first for layer caching
+# Copy manifests first for layer caching. Every workspace member needs a
+# manifest (and a dummy target) before `cargo build` can resolve the workspace.
 COPY Cargo.toml Cargo.lock ./
+COPY core/Cargo.toml core/
+COPY server/Cargo.toml server/
+COPY client/Cargo.toml client/
 
-# Create dummy main to cache dependencies
-RUN mkdir src && echo "fn main() {}" > src/main.rs
-RUN cargo build --release
-RUN rm -rf src
+RUN mkdir -p core/src server/src client/src/bin \
+    && touch core/src/lib.rs server/src/main.rs client/src/main.rs client/src/bin/spike.rs
 
-# Copy real source
-COPY src ./src
+# Cache third-party dependencies for the server binary.
+RUN cargo build --release -p mini-Tank
 
-# Build real binary
-RUN touch src/main.rs && cargo build --release
+# Copy real sources and rebuild only the workspace crates.
+COPY core ./core
+COPY server ./server
+RUN touch core/src/lib.rs server/src/main.rs && cargo build --release -p mini-Tank
 
 # ---- Runtime stage ----
 FROM debian:bookworm-slim AS runtime

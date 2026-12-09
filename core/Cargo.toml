@@ -1,0 +1,21 @@
+[package]
+name = "minitank-core"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# Pure data + simulation: no async runtime, no I/O, no clock, no uuid
+# generation. Uuid is only used for ids and only needs serde.
+serde = { version = "1", features = ["derive"] }
+uuid = { version = "1", default-features = false, features = ["serde"] }
+# OpenAPI derives are opt-in so the core stays serde-only by default.
+utoipa = { version = "5", optional = true, features = ["uuid"] }
+serde_json = { version = "1", optional = true }
+
+[features]
+default = []
+openapi = ["dep:utoipa"]
+json = ["dep:serde_json"]
+
+[dev-dependencies]
+serde_json = "1"

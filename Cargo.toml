@@ -1,43 +1,6 @@
-[package]
-name = "mini-Tank"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-# Web framework + WebSocket
-axum = { version = "0.8", features = ["ws"] }
-tokio = { version = "1", features = ["full"] }
-tower = "0.5"
-tower-http = { version = "0.6", features = ["cors", "trace"] }
-
-# Serialization
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1"
-
-# Redis
-redis = { version = "1.0.4", features = ["tokio-comp", "connection-manager"] }
-
-# Auth
-jsonwebtoken = "9"
-
-# Config / Env
-dotenvy = "0.15"
-
-# Logging / Tracing (observability from SDA)
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-
-# Utilities
-uuid = { version = "1", features = ["v4", "serde"] }
-thiserror = "1"
-anyhow = "1"
-
-# OpenAPI v3
-utoipa = { version = "5", features = ["axum_extras", "uuid"] }
-utoipa-swagger-ui = { version = "9", features = ["axum", "vendored"] }
-
-futures = "0.3"
+[workspace]
+resolver = "3"
+members = ["core", "server", "client"]
 
 [profile.release]
 opt-level = 3
-

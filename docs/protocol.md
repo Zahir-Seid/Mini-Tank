@@ -217,6 +217,7 @@ Dynamic data only. It never repeats the map or tuning.
 | `shield` / `rapid_fire` / `multi_shot` | bool | active buffs |
 | `carrying_flag` | u8? | team of the carried flag |
 | `kills` / `deaths` | u32 | lifetime of the match |
+| `ack_seq` | u32 | highest `press_seq` the server has consumed for this tank (prediction reconciliation) |
 
 #### `snapshot.bullets[]`
 

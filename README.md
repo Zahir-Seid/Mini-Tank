@@ -20,7 +20,7 @@ cp .env.example .env
 # edit JWT_SECRET, REDIS_URL, etc.
 
 # 3. Run the server
-cargo run
+cargo run -p mini-Tank
 ```
 
 The server listens on `http://127.0.0.1:3000`:
@@ -98,9 +98,12 @@ configured per mode (`MAX_PLAYERS_*`). Underfilled queues start with bots after
 
 ## Development
 
+The repo is a Cargo workspace: `core` (shared simulation + protocol),
+`server` (Axum backend) and `client` (Ply frontend).
+
 ```bash
-cargo test
-cargo clippy --all-targets -- -D warnings
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt
 ```
 
@@ -118,11 +121,15 @@ An end-to-end WebSocket script (no npm dependencies) is in
 ## Layout
 
 ```
-src/
-  game/         deterministic simulation (no I/O, no wall clock)
-  room/         per-room actor, commands, handle, manager
-  matchmaking/  Redis queue, modes, shared service, HTTP handlers
-  ws/           WebSocket gateway, protocol messages, router, connection registry
-  auth/         JWT + middleware
+core/             shared crate: no I/O, no clock, no async runtime
+  src/sim/        deterministic simulation (state, step, collision, map, tuning, rng)
+  src/protocol/   wire DTOs and client/server message types
+  tests/fixtures/ golden JSON for every protocol message
+server/           Axum backend (depends on core)
+  src/room/         per-room actor, commands, handle, manager
+  src/matchmaking/  Redis queue, modes, shared service, HTTP handlers
+  src/ws/           WebSocket gateway, router, connection registry
+  src/auth/         JWT + middleware
+client/           Ply frontend (M0 spike: NetClient + debug overlay)
 docs/protocol.md  wire protocol (client contract)
 ```
