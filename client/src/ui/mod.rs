@@ -29,9 +29,12 @@ impl UiActions {
     }
 }
 
-/// Build this frame's UI. The returned actions become valid after `show`.
-pub fn build(ui: &mut Ui<'_, ()>, app: &AppState) -> UiActions {
-    let actions = UiActions::default();
+/// Build this frame's UI into the app-wide action buffer.
+///
+/// The buffer must outlive the frame: Ply processes a pointer press at the
+/// start of the next frame, so the callback that fires is the one registered
+/// last frame, and it still has to deliver its action.
+pub fn build(ui: &mut Ui<'_, ()>, app: &AppState, actions: &UiActions) {
     match &app.screen {
         Screen::Boot => {
             widgets::centered(ui, |ui| {
@@ -43,14 +46,13 @@ pub fn build(ui: &mut Ui<'_, ()>, app: &AppState) -> UiActions {
                 });
             });
         }
-        Screen::Login => screens::login::draw(ui, app, &actions),
-        Screen::Home => screens::home::draw(ui, app, &actions),
-        Screen::Queueing => screens::queueing::draw(ui, app, &actions),
-        Screen::Match => screens::match_screen::draw(ui, app, &actions),
-        Screen::MatchOver => screens::match_over::draw(ui, app, &actions),
-        Screen::Reconnecting { .. } => screens::match_screen::draw(ui, app, &actions),
+        Screen::Login => screens::login::draw(ui, app, actions),
+        Screen::Home => screens::home::draw(ui, app, actions),
+        Screen::Queueing => screens::queueing::draw(ui, app, actions),
+        Screen::Match => screens::match_screen::draw(ui, app, actions),
+        Screen::MatchOver => screens::match_over::draw(ui, app, actions),
+        Screen::Reconnecting { .. } => screens::match_screen::draw(ui, app, actions),
     }
-    actions
 }
 
 #[cfg(test)]
@@ -61,33 +63,39 @@ mod tests {
     use ply_engine::math::{Dimensions, Vector2};
     use ply_engine::render_commands::RenderCommandConfig;
 
-    /// A pointer press on the Log in button must reach the reducer.
+    fn app() -> AppState {
+        AppState {
+            screen: Screen::Login,
+            ..Default::default()
+        }
+    }
+
+    /// Lay out one frame and return the centre of the "Log in" label.
+    fn layout(ply: &mut Ply<()>, app: &AppState, actions: &UiActions) -> Vector2 {
+        let mut ui = ply.begin();
+        build(&mut ui, app, actions);
+        let commands = ui.eval();
+        let label = commands
+            .iter()
+            .find(|command| {
+                matches!(&command.config, RenderCommandConfig::Text(text) if text.text == "Log in")
+            })
+            .expect("login button label is laid out");
+        let box_ = label.bounding_box;
+        Vector2::new(box_.x + box_.width / 2.0, box_.y + box_.height / 2.0)
+    }
+
     #[test]
     fn login_button_emits_an_action() {
         let mut ply = Ply::<()>::new_headless(Dimensions::new(1100.0, 760.0));
         ply.set_measure_text_function(|_, _| Dimensions::new(120.0, 20.0));
+        let app = app();
+        let actions = UiActions::default();
 
-        let app = AppState {
-            screen: Screen::Login,
-            ..Default::default()
-        };
+        let position = layout(&mut ply, &app, &actions);
 
-        let actions = {
-            let mut ui = ply.begin();
-            let actions = build(&mut ui, &app);
-            let commands = ui.eval();
-
-            let label = commands
-                .iter()
-                .find(|command| {
-                    matches!(&command.config, RenderCommandConfig::Text(text) if text.text == "Log in")
-                })
-                .expect("login button label is laid out");
-            let box_ = label.bounding_box;
-            let position = Vector2::new(box_.x + box_.width / 2.0, box_.y + box_.height / 2.0);
-            ply.pointer_state(position, true);
-            actions
-        };
+        // Press after the same frame's layout (Ply's own test pattern).
+        ply.pointer_state(position, true);
 
         assert!(
             actions
@@ -95,6 +103,34 @@ mod tests {
                 .iter()
                 .any(|action| matches!(action, Action::LoginSubmitted)),
             "the Log in button did not emit LoginSubmitted"
+        );
+    }
+
+    /// The real app reads the mouse at the start of the next frame, so the
+    /// callback that fires is the previous frame's. Its action must still be
+    /// delivered by the long-lived buffer.
+    #[test]
+    fn press_between_frames_still_emits_the_action() {
+        let mut ply = Ply::<()>::new_headless(Dimensions::new(1100.0, 760.0));
+        ply.set_measure_text_function(|_, _| Dimensions::new(120.0, 20.0));
+        let app = app();
+        let actions = UiActions::default();
+
+        // Frame 1: register callbacks and lay out.
+        let position = layout(&mut ply, &app, &actions);
+
+        // Frame boundary: the press is processed before frame 2's UI exists.
+        ply.pointer_state(position, true);
+
+        // Frame 2: rebuild.
+        let _ = layout(&mut ply, &app, &actions);
+
+        assert!(
+            actions
+                .drain()
+                .iter()
+                .any(|action| matches!(action, Action::LoginSubmitted)),
+            "an action from the previous frame's callback was lost"
         );
     }
 }

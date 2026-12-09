@@ -88,6 +88,9 @@ async fn main() {
     };
     drain(boot, &mut app, &mut net, storage.as_ref()).await;
 
+    // One buffer for the whole app: press callbacks fire at the start of the
+    // next frame, from the previous frame's closures.
+    let ui_actions = ui::UiActions::default();
     let mut last_frame = get_time();
     let mut accumulator = 0.0f64;
     let tick_length = 1.0 / TICK_RATE_HZ;
@@ -146,12 +149,11 @@ async fn main() {
         hud::draw_reconnecting(&app);
 
         // Ply UI, then reduce whatever the widgets pushed.
-        let ui_actions = {
+        {
             let mut ui = ply.begin();
-            let ui_actions = ui::build(&mut ui, &app);
+            ui::build(&mut ui, &app, &ui_actions);
             ui.show(|_| {}).await;
-            ui_actions
-        };
+        }
         let mut effects = Vec::new();
         for action in ui_actions.drain() {
             println!("ui action: {action:?}");
