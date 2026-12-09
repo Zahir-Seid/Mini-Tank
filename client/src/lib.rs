@@ -1,6 +1,9 @@
-//! MiniTank Arena client library: the Ply-facing network boundary plus the
-//! protocol types and the M0 spike flow.
+//! MiniTank Arena client library.
 
+pub mod app;
+pub mod game;
+pub mod input;
 pub mod net;
-pub mod protocol;
-pub mod spike;
+pub mod platform;
+pub mod render;
+pub mod ui;

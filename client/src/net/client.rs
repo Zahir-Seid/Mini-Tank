@@ -1,6 +1,6 @@
 //! The only module allowed to touch Ply networking.
 //!
-//! Everything above this boundary speaks [`NetClient`], [`ClientMsg`] and
+//! Everything above this boundary speaks [`NetClient`], `ClientMessage` and
 //! [`NetEvent`]; swapping Ply's transport for another one touches this file
 //! only.
 
@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ply_engine::net::{self, WsMessage};
 
-use crate::protocol::{self, ClientMsg, ServerMsg};
+use minitank_core::protocol::messages::{ClientMessage, ServerMessage};
+
+use super::codec;
 
 /// Handle for one in-flight HTTP request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -21,12 +23,15 @@ pub struct HttpError {
     pub message: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum NetEvent {
     HttpOk(ReqId, Vec<u8>),
     HttpErr(ReqId, HttpError),
     Connected,
-    Message(ServerMsg),
+    Message {
+        message: Box<ServerMessage>,
+        bytes: usize,
+    },
     Closed,
     Error(String),
 }
@@ -61,10 +66,14 @@ impl NetClient {
         }
     }
 
-    /// Phase-1 identity: the server's register endpoint doubles as login.
-    pub fn login(&mut self, user: &str, pass: &str) -> ReqId {
+    pub fn register(&mut self, user: &str, pass: &str) -> ReqId {
         let body = serde_json::json!({ "username": user, "password": pass }).to_string();
         self.post("/auth/register", Some(&body), None)
+    }
+
+    pub fn login(&mut self, user: &str, pass: &str) -> ReqId {
+        let body = serde_json::json!({ "username": user, "password": pass }).to_string();
+        self.post("/auth/login", Some(&body), None)
     }
 
     pub fn ws_ticket(&mut self, token: &str) -> ReqId {
@@ -87,12 +96,12 @@ impl NetClient {
         self.ws_closed = false;
     }
 
-    pub fn send(&mut self, msg: &ClientMsg) {
+    pub fn send(&mut self, msg: &ClientMessage) {
         let Some(ws_id) = &self.ws_id else {
             return;
         };
         if let Some(socket) = net::ws(ws_id) {
-            socket.send_text(&msg.to_json());
+            socket.send_text(&codec::encode_client(msg));
         }
     }
 
@@ -161,11 +170,11 @@ impl NetClient {
                 WsMessage::Connected => events.push(NetEvent::Connected),
                 WsMessage::Text(text) => {
                     self.last_message_bytes = text.len();
-                    decode_into(&mut events, &text);
+                    decode_into(&mut events, &text, text.len());
                 }
                 WsMessage::Binary(bytes) => {
                     self.last_message_bytes = bytes.len();
-                    decode_into(&mut events, &String::from_utf8_lossy(&bytes));
+                    decode_into(&mut events, &String::from_utf8_lossy(&bytes), bytes.len());
                 }
                 WsMessage::Error(message) => {
                     // A transport error leaves the socket unusable. Report it
@@ -224,12 +233,12 @@ impl NetClient {
     }
 }
 
-fn decode_into(events: &mut Vec<NetEvent>, text: &str) {
-    match protocol::decode_server(text) {
-        Ok(Some(message)) => events.push(NetEvent::Message(message)),
-        // Unknown types are ignored for forward compatibility.
-        Ok(None) => {}
-        Err(error) => events.push(NetEvent::Error(format!("decode error: {error}"))),
+fn decode_into(events: &mut Vec<NetEvent>, text: &str, bytes: usize) {
+    if let Some(message) = codec::decode_server(text) {
+        events.push(NetEvent::Message {
+            message: Box::new(message),
+            bytes,
+        });
     }
 }
 

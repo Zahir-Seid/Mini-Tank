@@ -1,0 +1,70 @@
+//! Actions into the reducer and effects out of it.
+
+use minitank_core::protocol::messages::ClientMessage;
+
+use crate::input::ButtonState;
+use crate::net::client::{NetEvent, ReqId};
+
+use super::state::PendingRequest;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginField {
+    Username,
+    Password,
+}
+
+#[derive(Debug)]
+pub enum Action {
+    /// Boot finished reading persisted state.
+    StorageLoaded(Option<String>),
+    StorageUnavailable(String),
+
+    /// Wall clock, injected every frame (time is data, not a dependency).
+    Tick {
+        now: f64,
+        dt: f64,
+    },
+    /// Fixed 30 Hz simulation tick.
+    FixedTick {
+        button: ButtonState,
+    },
+
+    Net(NetEvent),
+
+    LoginFieldChanged {
+        field: LoginField,
+        value: String,
+    },
+    ToggleAuthMode,
+    LoginSubmitted,
+    Logout,
+
+    QuickMatch(String),
+    CancelQueue,
+
+    Rematch,
+    LeaveRoom,
+
+    ToggleDebug,
+    DismissToasts,
+
+    /// An effect runner started an HTTP request.
+    RequestStarted {
+        id: ReqId,
+        request: PendingRequest,
+    },
+    /// An effect runner needs a toast shown.
+    Toast(String),
+}
+
+/// Side effects requested by `reduce`. Executed by the effect runner.
+#[derive(Debug)]
+pub enum Effect {
+    Register { username: String, password: String },
+    Login { username: String, password: String },
+    FetchTicket,
+    Connect { ticket: String },
+    Send(ClientMessage),
+    CloseSocket,
+    PersistToken(Option<String>),
+}

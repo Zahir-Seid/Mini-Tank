@@ -1085,9 +1085,11 @@ dependencies = [
 name = "minitank-client"
 version = "0.1.0"
 dependencies = [
+ "minitank-core",
  "ply-engine",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]

@@ -1,0 +1,832 @@
+//! The pure reducer: `Action` in, `Effect`s out. No I/O, no clock reads.
+
+use minitank_core::protocol::messages::{ClientMessage, ServerMessage};
+
+use crate::game::view::MatchView;
+use crate::net::client::NetEvent;
+use crate::net::codec::{AuthResponse, WsTicket};
+use crate::net::conn::ConnState;
+
+use super::action::{Action, Effect, LoginField};
+use super::screen::{ReconnectTarget, Screen};
+use super::state::{AppState, PendingRequest, Session, Stats};
+
+pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
+    match action {
+        Action::StorageLoaded(token) => {
+            state.storage_available = true;
+            match token {
+                Some(token) => {
+                    state.session = Some(Session {
+                        token,
+                        ..Session::default()
+                    });
+                    state.conn = ConnState::FetchingTicket;
+                    state.screen = Screen::Reconnecting {
+                        return_to: ReconnectTarget::Home,
+                    };
+                    vec![Effect::FetchTicket]
+                }
+                None => {
+                    state.screen = Screen::Login;
+                    vec![]
+                }
+            }
+        }
+        Action::StorageUnavailable(error) => {
+            state.storage_available = false;
+            state.toast(format!(
+                "Storage unavailable ({error}); session will not persist"
+            ));
+            state.screen = Screen::Login;
+            vec![]
+        }
+        Action::Tick { now, dt } => reduce_tick(state, now, dt),
+        Action::FixedTick { button } => reduce_fixed_tick(state, button),
+
+        Action::LoginFieldChanged { field, value } => {
+            match field {
+                LoginField::Username => state.login.username = value,
+                LoginField::Password => state.login.password = value,
+            }
+            state.login.error = None;
+            vec![]
+        }
+        Action::ToggleAuthMode => {
+            state.login.register = !state.login.register;
+            state.login.error = None;
+            vec![]
+        }
+        Action::LoginSubmitted => {
+            let username = state.login.username.trim().to_string();
+            let password = state.login.password.clone();
+            if username.is_empty() || password.is_empty() {
+                state.login.error = Some("Enter a username and password".to_string());
+                return vec![];
+            }
+            state.login.error = None;
+            if state.login.register {
+                vec![Effect::Register { username, password }]
+            } else {
+                vec![Effect::Login { username, password }]
+            }
+        }
+        Action::Logout => {
+            state.session = None;
+            state.match_view = None;
+            state.lobby = Default::default();
+            state.conn = ConnState::Disconnected;
+            state.screen = Screen::Login;
+            vec![Effect::CloseSocket, Effect::PersistToken(None)]
+        }
+
+        Action::QuickMatch(mode) => {
+            if state.session.is_none() {
+                return vec![];
+            }
+            state.lobby.mode = Some(mode.clone());
+            state.lobby.queued = true;
+            state.screen = Screen::Queueing;
+            let mut effects = Vec::new();
+            if state.conn.is_open() {
+                effects.push(Effect::Send(ClientMessage::MatchmakingJoin { mode }));
+            } else {
+                // Join as soon as the socket is open.
+                state.lobby.pending_join = true;
+                if matches!(state.conn, ConnState::Disconnected | ConnState::GivingUp) {
+                    state.conn = ConnState::FetchingTicket;
+                    effects.push(Effect::FetchTicket);
+                }
+            }
+            effects
+        }
+        Action::CancelQueue => {
+            state.lobby.queued = false;
+            state.lobby.pending_join = false;
+            state.lobby.mode = None;
+            state.screen = Screen::Home;
+            vec![Effect::Send(ClientMessage::MatchmakingLeave)]
+        }
+        Action::Rematch => {
+            if matches!(state.screen, Screen::MatchOver) {
+                vec![Effect::Send(ClientMessage::Rematch)]
+            } else {
+                vec![]
+            }
+        }
+        Action::LeaveRoom => {
+            state.match_view = None;
+            state.lobby = Default::default();
+            state.conn = ConnState::Disconnected;
+            state.screen = Screen::Home;
+            vec![Effect::CloseSocket]
+        }
+        Action::ToggleDebug => {
+            state.debug_overlay = !state.debug_overlay;
+            vec![]
+        }
+        Action::DismissToasts => {
+            state.toasts.clear();
+            vec![]
+        }
+
+        Action::Net(event) => reduce_net(state, event),
+        Action::RequestStarted { id, request } => {
+            state.pending = Some((id, request));
+            vec![]
+        }
+        Action::Toast(message) => {
+            state.toast(message);
+            vec![]
+        }
+    }
+}
+
+fn reduce_net(state: &mut AppState, event: NetEvent) -> Vec<Effect> {
+    match event {
+        NetEvent::HttpOk(id, body) => reduce_http_ok(state, id, &body),
+        NetEvent::HttpErr(id, error) => reduce_http_err(state, id, error.status, &error.message),
+        NetEvent::Connected => {
+            state.conn = ConnState::Open;
+            let mut effects = Vec::new();
+            if let Screen::Reconnecting { return_to } = state.screen.clone() {
+                if state.match_view.is_some() && return_to == ReconnectTarget::Match {
+                    // The server re-attaches from player:{id}:state; wait for
+                    // its room_state, but do not wait forever.
+                    state.reconnect_deadline = Some(state.now + 5.0);
+                } else {
+                    state.screen = Screen::Home;
+                    if state.lobby.queued {
+                        state.lobby.queued = false;
+                        state.lobby.mode = None;
+                        state.toast("Reconnected - queue was cancelled");
+                    }
+                }
+            }
+            if state.lobby.pending_join
+                && let Some(mode) = state.lobby.mode.clone()
+            {
+                state.lobby.pending_join = false;
+                effects.push(Effect::Send(ClientMessage::MatchmakingJoin { mode }));
+            }
+            effects
+        }
+        NetEvent::Message { message, bytes } => reduce_server(state, *message, bytes),
+        NetEvent::Closed => reduce_lost(state),
+        NetEvent::Error(message) => {
+            state.toast(format!("Connection error: {message}"));
+            reduce_lost(state)
+        }
+    }
+}
+
+fn reduce_http_ok(state: &mut AppState, id: crate::net::client::ReqId, body: &[u8]) -> Vec<Effect> {
+    let Some((pending_id, pending)) = state.pending.take() else {
+        return vec![];
+    };
+    if pending_id != id {
+        state.pending = Some((pending_id, pending));
+        return vec![];
+    }
+
+    match pending {
+        PendingRequest::Auth { .. } => match serde_json::from_slice::<AuthResponse>(body) {
+            Ok(auth) => {
+                state.session = Some(Session {
+                    token: auth.token.clone(),
+                    player_id: auth.player_id,
+                    username: auth.username,
+                });
+                state.login.password.clear();
+                state.login.error = None;
+                state.conn = ConnState::FetchingTicket;
+                state.screen = Screen::Home;
+                vec![Effect::PersistToken(Some(auth.token)), Effect::FetchTicket]
+            }
+            Err(error) => {
+                state.login.error = Some(format!("Bad server response ({error})"));
+                vec![]
+            }
+        },
+        PendingRequest::Ticket => match serde_json::from_slice::<WsTicket>(body) {
+            Ok(ticket) => {
+                state.conn = ConnState::Connecting;
+                vec![Effect::Connect {
+                    ticket: ticket.ticket,
+                }]
+            }
+            Err(error) => {
+                state.toast(format!("Bad ticket response ({error})"));
+                state.conn.on_lost(state.now);
+                vec![]
+            }
+        },
+    }
+}
+
+fn reduce_http_err(
+    state: &mut AppState,
+    id: crate::net::client::ReqId,
+    status: Option<u16>,
+    message: &str,
+) -> Vec<Effect> {
+    let Some((pending_id, pending)) = state.pending.take() else {
+        return vec![];
+    };
+    if pending_id != id {
+        state.pending = Some((pending_id, pending));
+        return vec![];
+    }
+
+    match status {
+        Some(401) => {
+            if matches!(pending, PendingRequest::Ticket) {
+                state.session = None;
+                state.conn = ConnState::Disconnected;
+                state.screen = Screen::Login;
+                state.toast("Session expired - log in again");
+                vec![Effect::PersistToken(None)]
+            } else {
+                state.login.error = Some("Invalid username or password".to_string());
+                vec![]
+            }
+        }
+        Some(429) => {
+            state.toast("Too many requests - slow down a little");
+            vec![]
+        }
+        Some(503) => {
+            state.toast("Server is busy - try again shortly");
+            vec![]
+        }
+        _ => {
+            if matches!(pending, PendingRequest::Ticket) {
+                state.conn.on_lost(state.now);
+            }
+            state.toast(format!("Request failed: {message}"));
+            vec![]
+        }
+    }
+}
+
+fn reduce_server(state: &mut AppState, message: ServerMessage, bytes: usize) -> Vec<Effect> {
+    match message {
+        ServerMessage::MatchFound { room_id, .. } => {
+            state.lobby.room_id = Some(room_id);
+            state.screen = Screen::Match;
+            vec![Effect::Send(ClientMessage::JoinRoom { room_id })]
+        }
+        ServerMessage::RoomState { state: room, .. } => {
+            state.match_view = Some(MatchView::new(room));
+            state.stats = Stats::default();
+            state.reconnect_deadline = None;
+            state.screen = Screen::Match;
+            vec![]
+        }
+        ServerMessage::Snapshot { snapshot, .. } => {
+            if let Some(view) = &mut state.match_view
+                && view.push(snapshot, bytes)
+            {
+                state.stats.snapshots += 1;
+                state.stats.last_bytes = bytes;
+                if view.is_match_over() {
+                    state.screen = Screen::MatchOver;
+                }
+            }
+            vec![]
+        }
+        ServerMessage::Pong { client_time, .. } => {
+            if let Some((sent_time, sent_at)) = state.ping.sent
+                && sent_time == client_time
+            {
+                let rtt = (state.now - sent_at) * 1000.0;
+                state.ping.ewma_ms = Some(match state.ping.ewma_ms {
+                    Some(previous) => previous * 0.8 + rtt * 0.2,
+                    None => rtt,
+                });
+                state.ping.sent = None;
+            }
+            vec![]
+        }
+        ServerMessage::Error { code, message } => reduce_server_error(state, code, &message),
+        ServerMessage::MatchOver { .. } => {
+            state.screen = Screen::MatchOver;
+            vec![]
+        }
+        ServerMessage::GameOver { .. } => {
+            state.match_view = None;
+            state.lobby.room_id = None;
+            state.toast("The room was closed");
+            state.screen = Screen::Home;
+            vec![]
+        }
+        ServerMessage::RoomCreated { .. }
+        | ServerMessage::PlayerJoined { .. }
+        | ServerMessage::PlayerLeft { .. }
+        | ServerMessage::PlayerReconnect { .. }
+        | ServerMessage::ChatMessage { .. } => vec![],
+    }
+}
+
+fn reduce_server_error(state: &mut AppState, code: u16, message: &str) -> Vec<Effect> {
+    match code {
+        401 => {
+            state.session = None;
+            state.conn = ConnState::Disconnected;
+            state.screen = Screen::Login;
+            vec![Effect::PersistToken(None), Effect::CloseSocket]
+        }
+        404 if state.screen.is_match_like() => {
+            state.match_view = None;
+            state.lobby.room_id = None;
+            state.screen = Screen::Home;
+            state.toast("That room no longer exists");
+            vec![]
+        }
+        429 => {
+            state.toast("Too many requests - slow down a little");
+            vec![]
+        }
+        503 => {
+            state.toast("Server is busy - try again shortly");
+            vec![]
+        }
+        _ => {
+            state.toast(format!("{message} ({code})"));
+            vec![]
+        }
+    }
+}
+
+/// The socket is gone: start backoff and show the reconnecting overlay when it
+/// matters.
+fn reduce_lost(state: &mut AppState) -> Vec<Effect> {
+    if matches!(
+        state.conn,
+        ConnState::Backoff { .. } | ConnState::GivingUp | ConnState::Disconnected
+    ) {
+        return vec![];
+    }
+
+    if matches!(state.screen, Screen::Match | Screen::MatchOver) {
+        state.screen = Screen::Reconnecting {
+            return_to: ReconnectTarget::Match,
+        };
+        state.reconnect_deadline = None;
+    } else if matches!(state.screen, Screen::Queueing) {
+        state.lobby.queued = false;
+        state.lobby.mode = None;
+        state.lobby.pending_join = false;
+        state.toast("Connection lost - queue cancelled");
+        state.screen = Screen::Home;
+    }
+
+    if state.session.is_some() {
+        state.conn.on_lost(state.now);
+    } else {
+        state.conn = ConnState::Disconnected;
+    }
+    vec![]
+}
+
+fn reduce_tick(state: &mut AppState, now: f64, dt: f64) -> Vec<Effect> {
+    state.now = now;
+    let mut effects = Vec::new();
+
+    if state.conn.tick(now) {
+        if state.session.is_some() {
+            effects.push(Effect::FetchTicket);
+        } else {
+            state.conn = ConnState::Disconnected;
+        }
+    }
+    if matches!(state.conn, ConnState::GivingUp) {
+        state.conn = ConnState::Disconnected;
+        state.toast("Could not reconnect to the server");
+        if state.match_view.is_some() {
+            state.match_view = None;
+            state.screen = Screen::Home;
+        } else if !matches!(state.screen, Screen::Login) {
+            state.screen = Screen::Home;
+        }
+    }
+
+    if let Some(view) = &mut state.match_view {
+        view.advance(dt);
+    }
+
+    if state.conn.is_open() && now - state.last_ping_at >= 2.0 {
+        state.last_ping_at = now;
+        let client_time = (now * 1000.0) as u64;
+        state.ping.sent = Some((client_time, now));
+        effects.push(Effect::Send(ClientMessage::Ping { client_time }));
+    }
+
+    if let Some(deadline) = state.reconnect_deadline
+        && now >= deadline
+    {
+        state.reconnect_deadline = None;
+        state.match_view = None;
+        state.lobby.room_id = None;
+        state.screen = Screen::Home;
+        state.toast("Could not restore the match");
+    }
+
+    if state.stats.snapshots > 0 && now - state.stats.window_started >= 1.0 {
+        let elapsed = now - state.stats.window_started;
+        state.stats.rate = state.stats.snapshots as f64 / elapsed;
+        state.stats.snapshots = 0;
+        state.stats.window_started = now;
+    }
+
+    effects
+}
+
+fn reduce_fixed_tick(state: &mut AppState, button: crate::input::ButtonState) -> Vec<Effect> {
+    state.last_button = button;
+    if !matches!(state.screen, Screen::Match | Screen::MatchOver) {
+        return vec![];
+    }
+
+    state.input_tick = state.input_tick.wrapping_add(1);
+    if button.press_edges > 0 {
+        state.press_seq = state.press_seq.wrapping_add(button.press_edges);
+    }
+
+    let changed = button.down != state.last_sent_button;
+    let heartbeat = state.input_tick.is_multiple_of(5);
+    if changed || heartbeat || button.press_edges > 0 {
+        state.last_sent_button = button.down;
+        vec![Effect::Send(ClientMessage::Input {
+            button: button.down,
+            press_seq: state.press_seq,
+        })]
+    } else {
+        vec![]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::ButtonState;
+    use crate::net::client::HttpError;
+    use minitank_core::protocol::messages::ServerMessage;
+
+    fn fixture(name: &str) -> ServerMessage {
+        let path = format!(
+            "{}/../core/tests/fixtures/{}",
+            env!("CARGO_MANIFEST_DIR"),
+            name
+        );
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        serde_json::from_str(&text).expect("fixture decodes")
+    }
+
+    /// A state with a saved session and an open socket (no Redis needed).
+    fn logged_in() -> AppState {
+        let mut state = AppState::default();
+        reduce(&mut state, Action::StorageLoaded(Some("jwt".to_string())));
+        state.pending = Some((crate::net::client::ReqId(1), PendingRequest::Ticket));
+        let effects = reduce(
+            &mut state,
+            Action::Net(NetEvent::HttpOk(
+                crate::net::client::ReqId(1),
+                br#"{"ticket":"ticket","expires_in":30}"#.to_vec(),
+            )),
+        );
+        assert!(matches!(effects[0], Effect::Connect { .. }));
+        reduce(&mut state, Action::Net(NetEvent::Connected));
+        assert!(state.conn.is_open());
+        assert_eq!(state.screen, Screen::Home);
+        state
+    }
+
+    #[test]
+    fn login_submits_and_stores_the_session() {
+        let mut state = AppState::default();
+        reduce(&mut state, Action::StorageLoaded(None));
+        assert_eq!(state.screen, Screen::Login);
+
+        reduce(
+            &mut state,
+            Action::LoginFieldChanged {
+                field: LoginField::Username,
+                value: "alice".to_string(),
+            },
+        );
+        reduce(
+            &mut state,
+            Action::LoginFieldChanged {
+                field: LoginField::Password,
+                value: "secret".to_string(),
+            },
+        );
+        let effects = reduce(&mut state, Action::LoginSubmitted);
+        assert!(matches!(effects[0], Effect::Login { .. }));
+
+        reduce(
+            &mut state,
+            Action::RequestStarted {
+                id: crate::net::client::ReqId(7),
+                request: PendingRequest::Auth { register: false },
+            },
+        );
+        let body = serde_json::json!({"token":"jwt","player_id":"11111111-1111-1111-1111-111111111111","username":"alice"}).to_string();
+        let effects = reduce(
+            &mut state,
+            Action::Net(NetEvent::HttpOk(
+                crate::net::client::ReqId(7),
+                body.into_bytes(),
+            )),
+        );
+        assert_eq!(state.session.as_ref().unwrap().username, "alice");
+        assert_eq!(state.screen, Screen::Home);
+        assert!(matches!(effects[0], Effect::PersistToken(Some(_))));
+        assert!(matches!(effects[1], Effect::FetchTicket));
+    }
+
+    #[test]
+    fn queue_match_room_state_and_snapshot() {
+        let mut state = logged_in();
+        let effects = reduce(&mut state, Action::QuickMatch("classic_2".to_string()));
+        assert_eq!(state.screen, Screen::Queueing);
+        assert!(matches!(
+            effects[0],
+            Effect::Send(ClientMessage::MatchmakingJoin { .. })
+        ));
+
+        let room_id = uuid::Uuid::from_u128(42);
+        let effects = reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(ServerMessage::MatchFound {
+                    room_id,
+                    countdown_secs: 5,
+                }),
+                bytes: 10,
+            }),
+        );
+        assert_eq!(state.screen, Screen::Match);
+        assert!(matches!(
+            effects[0],
+            Effect::Send(ClientMessage::JoinRoom { .. })
+        ));
+
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(fixture("server_room_state.json")),
+                bytes: 100,
+            }),
+        );
+        assert!(state.match_view.is_some());
+        assert_eq!(state.screen, Screen::Match);
+
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(fixture("server_snapshot.json")),
+                bytes: 1234,
+            }),
+        );
+        assert_eq!(state.stats.snapshots, 1);
+        assert_eq!(state.stats.last_bytes, 1234);
+    }
+
+    #[test]
+    fn connection_loss_while_matched_shows_reconnecting() {
+        let mut state = logged_in();
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(fixture("server_room_state.json")),
+                bytes: 100,
+            }),
+        );
+        assert_eq!(state.screen, Screen::Match);
+
+        reduce(&mut state, Action::Net(NetEvent::Closed));
+        assert_eq!(
+            state.screen,
+            Screen::Reconnecting {
+                return_to: ReconnectTarget::Match
+            }
+        );
+        assert!(state.conn.is_backoff());
+
+        // A new ticket opens a socket and the server re-attaches the room.
+        reduce(
+            &mut state,
+            Action::Tick {
+                now: 10.0,
+                dt: 0.016,
+            },
+        );
+        reduce(&mut state, Action::Net(NetEvent::Connected));
+        assert!(state.conn.is_open());
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(fixture("server_room_state.json")),
+                bytes: 100,
+            }),
+        );
+        assert_eq!(state.screen, Screen::Match);
+        assert!(state.reconnect_deadline.is_none());
+    }
+
+    #[test]
+    fn game_over_goes_home() {
+        let mut state = logged_in();
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(fixture("server_room_state.json")),
+                bytes: 100,
+            }),
+        );
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(fixture("server_game_over.json")),
+                bytes: 50,
+            }),
+        );
+        assert_eq!(state.screen, Screen::Home);
+        assert!(state.match_view.is_none());
+    }
+
+    #[test]
+    fn join_404_goes_home_with_a_notice() {
+        let mut state = logged_in();
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(fixture("server_room_state.json")),
+                bytes: 100,
+            }),
+        );
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(ServerMessage::Error {
+                    code: 404,
+                    message: "Room not found".to_string(),
+                }),
+                bytes: 40,
+            }),
+        );
+        assert_eq!(state.screen, Screen::Home);
+        assert!(state.match_view.is_none());
+        assert!(state.toasts.iter().any(|t| t.contains("no longer exists")));
+    }
+
+    #[test]
+    fn ticket_401_returns_to_login() {
+        let mut state = logged_in();
+        state.pending = Some((crate::net::client::ReqId(9), PendingRequest::Ticket));
+        let effects = reduce(
+            &mut state,
+            Action::Net(NetEvent::HttpErr(
+                crate::net::client::ReqId(9),
+                HttpError {
+                    status: Some(401),
+                    message: "unauthorized".to_string(),
+                },
+            )),
+        );
+        assert_eq!(state.screen, Screen::Login);
+        assert!(state.session.is_none());
+        assert!(matches!(effects[0], Effect::PersistToken(None)));
+    }
+
+    #[test]
+    fn backoff_gives_up_after_the_window() {
+        let mut state = logged_in();
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(fixture("server_room_state.json")),
+                bytes: 100,
+            }),
+        );
+        reduce(&mut state, Action::Net(NetEvent::Closed));
+        assert!(state.conn.is_backoff());
+        // Past the 60 s window the next loss gives up.
+        reduce(
+            &mut state,
+            Action::Tick {
+                now: 100.0,
+                dt: 0.016,
+            },
+        );
+        reduce(&mut state, Action::Net(NetEvent::Closed));
+        reduce(
+            &mut state,
+            Action::Tick {
+                now: 200.0,
+                dt: 0.016,
+            },
+        );
+        assert_eq!(state.screen, Screen::Home);
+    }
+
+    #[test]
+    fn input_messages_are_rate_limited_to_one_per_tick() {
+        let mut state = logged_in();
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(fixture("server_room_state.json")),
+                bytes: 100,
+            }),
+        );
+
+        let press = ButtonState {
+            down: true,
+            press_edges: 1,
+        };
+        let effects = reduce(&mut state, Action::FixedTick { button: press });
+        assert!(matches!(
+            effects[0],
+            Effect::Send(ClientMessage::Input {
+                button: true,
+                press_seq: 1
+            })
+        ));
+
+        // Held: no message until the 5-tick heartbeat.
+        let held = ButtonState {
+            down: true,
+            press_edges: 0,
+        };
+        for _ in 0..3 {
+            assert!(reduce(&mut state, Action::FixedTick { button: held }).is_empty());
+        }
+        let effects = reduce(&mut state, Action::FixedTick { button: held });
+        assert!(matches!(
+            effects[0],
+            Effect::Send(ClientMessage::Input { .. })
+        ));
+    }
+
+    #[test]
+    fn press_seq_is_monotonic_across_matches() {
+        let mut state = logged_in();
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(fixture("server_room_state.json")),
+                bytes: 100,
+            }),
+        );
+        reduce(
+            &mut state,
+            Action::FixedTick {
+                button: ButtonState {
+                    down: true,
+                    press_edges: 1,
+                },
+            },
+        );
+        let seq = state.press_seq;
+        reduce(&mut state, Action::LeaveRoom);
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(fixture("server_room_state.json")),
+                bytes: 100,
+            }),
+        );
+        reduce(
+            &mut state,
+            Action::FixedTick {
+                button: ButtonState {
+                    down: false,
+                    press_edges: 0,
+                },
+            },
+        );
+        reduce(
+            &mut state,
+            Action::FixedTick {
+                button: ButtonState {
+                    down: true,
+                    press_edges: 1,
+                },
+            },
+        );
+        assert!(state.press_seq > seq);
+    }
+
+    #[test]
+    fn toasts_are_bounded() {
+        let mut state = AppState::default();
+        for i in 0..10 {
+            reduce(&mut state, Action::Toast(format!("t{i}")));
+        }
+        assert_eq!(state.toasts.len(), 4);
+        assert_eq!(state.toasts.last().unwrap(), "t9");
+    }
+}

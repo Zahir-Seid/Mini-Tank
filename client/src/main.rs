@@ -1,15 +1,24 @@
-//! M0 spike overlay: a debug text view over the shared spike state machine.
-//!
-//! Run with `SERVER_BIN=../target/debug/mini-Tank cargo run` to let the spike
-//! kill and restart the server as part of step 6.
+//! MiniTank Arena client entry point: Ply window, frame loop and wiring of
+//! input -> net -> reducer -> effects -> render -> UI.
 
-use minitank_client::spike::{SERVER_URL, Spike};
+use minitank_client::app::effects;
+use minitank_client::app::{Action, AppState, Effect, reduce};
+use minitank_client::game::view::TICK_RATE_HZ;
+use minitank_client::input::InputMapper;
+use minitank_client::net::NetClient;
+use minitank_client::platform::storage::PlatformStorage;
+use minitank_client::render::camera::Camera;
+use minitank_client::render::{hud, world};
+use minitank_client::ui;
 use ply_engine::prelude::*;
+
+/// Dev server. Override at build time for other environments.
+const SERVER_URL: &str = "http://127.0.0.1:3000";
 
 fn window_conf() -> macroquad::conf::Conf {
     macroquad::conf::Conf {
         miniquad_conf: miniquad::conf::Conf {
-            window_title: "MiniTank M0 spike".to_owned(),
+            window_title: "MiniTank Arena".to_owned(),
             window_width: 1100,
             window_height: 760,
             high_dpi: true,
@@ -26,91 +35,146 @@ fn window_conf() -> macroquad::conf::Conf {
     }
 }
 
-fn make_server() -> Box<dyn minitank_client::spike::ServerControl> {
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Ok(bin) = std::env::var("SERVER_BIN") {
-        use minitank_client::spike::{ChildServer, ServerControl};
-        let mut server = ChildServer::new(bin);
-        server.start();
-        return Box::new(server);
+/// Run effects, reduce the actions they produce, and repeat until quiet.
+async fn drain(
+    effects: Vec<Effect>,
+    app: &mut AppState,
+    net: &mut NetClient,
+    storage: Option<&PlatformStorage>,
+) {
+    let mut effects = effects;
+    // Each round can at most start one request and then react to it.
+    for _ in 0..4 {
+        if effects.is_empty() {
+            break;
+        }
+        let actions = effects::run(effects, net, app, storage).await;
+        let mut next = Vec::new();
+        for action in actions {
+            next.extend(reduce(app, action));
+        }
+        effects = next;
     }
-    Box::new(minitank_client::spike::NoServer)
 }
 
 #[macroquad::main(window_conf)]
 async fn main() {
     static DEFAULT_FONT: FontAsset = FontAsset::Path("assets/fonts/NotoSans-Regular.ttf");
-    static MONO_FONT: FontAsset = FontAsset::Path("assets/fonts/NotoSansMono-Regular.ttf");
     let mut ply = Ply::<()>::new(&DEFAULT_FONT).await;
 
-    // M0/M2 prep: prove that Ply storage works on this platform (the saved
-    // login depends on it). Printed once and shown in the overlay.
-    let storage_line = probe_storage().await;
-    println!("{storage_line}");
+    let storage = match PlatformStorage::open().await {
+        Ok(storage) => Some(storage),
+        Err(error) => {
+            println!("storage unavailable: {error}");
+            None
+        }
+    };
 
-    let mut server = make_server();
-    let mut spike = Spike::new(SERVER_URL, get_time());
-    let mut printed = 0usize;
+    // F3 toggles the overlay; the env var enables it at startup for smoke runs.
+    let mut app = AppState {
+        debug_overlay: std::env::var("MINITANK_DEBUG").is_ok(),
+        ..Default::default()
+    };
+    let mut net = NetClient::new(SERVER_URL);
+    let mut mapper = InputMapper::default();
+
+    // Boot: restore a saved session if storage works.
+    let boot = match &storage {
+        Some(storage) => reduce(&mut app, Action::StorageLoaded(storage.load_token().await)),
+        None => reduce(
+            &mut app,
+            Action::StorageUnavailable("could not open app storage".to_string()),
+        ),
+    };
+    drain(boot, &mut app, &mut net, storage.as_ref()).await;
+
+    let mut last_frame = get_time();
+    let mut accumulator = 0.0f64;
+    let tick_length = 1.0 / TICK_RATE_HZ;
+    let mut debug_log_at = 0.0f64;
 
     loop {
-        let frame_started = get_time();
-        spike.update(get_time(), server.as_mut());
+        let now = get_time();
+        let dt = ((now - last_frame) as f64).clamp(0.0, 0.1);
+        last_frame = now;
 
-        // Mirror new lines to the console as well as the overlay.
-        for line in &spike.log[printed..] {
-            println!("{line}");
+        let mut actions: Vec<Action> = Vec::new();
+
+        if is_key_pressed(KeyCode::F3) {
+            actions.push(Action::ToggleDebug);
         }
-        printed = spike.log.len();
 
-        clear_background(BLACK);
-        let mut ui = ply.begin();
-        ui.element()
-            .width(grow!())
-            .height(grow!())
-            .layout(|layout| layout.align(Left, Top).direction(TopToBottom))
-            .children(|ui| {
-                ui.text(&storage_line, |text| text.font_size(16).color(0x88CC88));
-                ui.text(
-                    &format!(
-                        "MiniTank M0 spike | {:.1}s | {} | update {:.1} ms",
-                        spike.elapsed(),
-                        if spike.done {
-                            spike.summary()
-                        } else {
-                            "running".to_string()
-                        },
-                        (get_time() - frame_started) * 1000.0
-                    ),
-                    |text| text.font_size(20).color(0xFFFFFF),
-                );
-                for line in spike.recent_log(22) {
-                    // Keep each entry on one line: the overlay is not a log
-                    // viewer, and long lines would run off screen.
-                    let line: String = line.chars().take(118).collect();
-                    ui.text(&line, |text| {
-                        text.font(&MONO_FONT).font_size(14).color(0xCCCCCC)
-                    });
-                }
-            });
-        ui.show(|_| {}).await;
+        // One-button input. Only while in a match; a focused text field (the
+        // login screen) never sees game input. macroquad-ply 0.4.14 exposes no
+        // gamepad API, so gamepad A is not wired up.
+        let raw_down = app.screen.is_match_like()
+            && (is_key_down(KeyCode::Space) || is_mouse_button_down(MouseButton::Left));
+        let button = if app.screen.is_match_like() {
+            mapper.poll(raw_down)
+        } else {
+            mapper.release()
+        };
+
+        for event in net.poll() {
+            actions.push(Action::Net(event));
+        }
+
+        actions.push(Action::Tick { now, dt });
+        accumulator = (accumulator + dt).min(0.25);
+        while accumulator >= tick_length {
+            accumulator -= tick_length;
+            actions.push(Action::FixedTick { button });
+        }
+
+        let mut effects = Vec::new();
+        for action in actions {
+            effects.extend(reduce(&mut app, action));
+        }
+        drain(effects, &mut app, &mut net, storage.as_ref()).await;
+
+        // World (behind the UI).
+        clear_background(ply_engine::prelude::MacroquadColor::new(
+            0.06, 0.08, 0.11, 1.0,
+        ));
+        if app.screen.is_match_like()
+            && let Some(view) = &app.match_view
+        {
+            let camera = Camera::new(screen_width(), screen_height());
+            world::draw(view, &camera);
+            hud::draw_hud(&app);
+        }
+        hud::draw_reconnecting(&app);
+
+        // Ply UI, then reduce whatever the widgets pushed.
+        let ui_actions = {
+            let mut ui = ply.begin();
+            let ui_actions = ui::build(&mut ui, &app);
+            ui.show(|_| {}).await;
+            ui_actions
+        };
+        let mut effects = Vec::new();
+        for action in ui_actions.drain() {
+            effects.extend(reduce(&mut app, action));
+        }
+        drain(effects, &mut app, &mut net, storage.as_ref()).await;
+
+        hud::draw_debug(&app, dt * 1000.0);
+        hud::draw_toasts(&app);
+
+        // Console mirror of the debug overlay, once per second.
+        if app.debug_overlay && now - debug_log_at >= 1.0 {
+            debug_log_at = now;
+            println!(
+                "debug screen={:?} fps={:.0} frame={:.2} ms snap_rate={:.1}/s snap_bytes={} conn={}",
+                app.screen.label(),
+                get_fps(),
+                dt * 1000.0,
+                app.stats.rate,
+                app.stats.last_bytes,
+                app.conn.label()
+            );
+        }
 
         next_frame().await;
-    }
-}
-
-/// Write, read back and compare one value through Ply storage.
-async fn probe_storage() -> String {
-    let storage = match Storage::new("minitank").await {
-        Ok(storage) => storage,
-        Err(error) => return format!("storage: open failed ({error})"),
-    };
-    let value = format!("probe-{}", get_time() as u64);
-    if let Err(error) = storage.save_string("m0_probe.txt", &value).await {
-        return format!("storage: save failed ({error})");
-    }
-    match storage.load_string("m0_probe.txt").await {
-        Ok(Some(loaded)) if loaded == value => format!("storage: OK ({loaded})"),
-        Ok(other) => format!("storage: read-back mismatch ({other:?})"),
-        Err(error) => format!("storage: load failed ({error})"),
     }
 }
