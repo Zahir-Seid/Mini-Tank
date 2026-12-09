@@ -100,7 +100,11 @@ impl RoomHandle {
 
     /// Host-only early start for private rooms.
     pub async fn start_room(&self, player_id: Uuid) -> AppResult<()> {
-        self.send(RoomCommand::StartRoom { player_id }).await
+        let (reply, rx) = oneshot::channel();
+        self.send(RoomCommand::StartRoom { player_id, reply })
+            .await?;
+        rx.await
+            .map_err(|_| AppError::RoomNotFound(self.room_id.to_string()))?
     }
 
     pub async fn input(&self, player_id: Uuid, button: bool, press_seq: u32) -> AppResult<()> {
@@ -123,11 +127,22 @@ impl RoomHandle {
     }
 
     pub async fn rematch(&self, player_id: Uuid) -> AppResult<()> {
-        self.send(RoomCommand::Rematch { player_id }).await
+        let (reply, rx) = oneshot::channel();
+        self.send(RoomCommand::Rematch { player_id, reply }).await?;
+        rx.await
+            .map_err(|_| AppError::RoomNotFound(self.room_id.to_string()))?
     }
 
     pub async fn chat(&self, player_id: Uuid, content: String) -> AppResult<()> {
-        self.send(RoomCommand::Chat { player_id, content }).await
+        let (reply, rx) = oneshot::channel();
+        self.send(RoomCommand::Chat {
+            player_id,
+            content,
+            reply,
+        })
+        .await?;
+        rx.await
+            .map_err(|_| AppError::RoomNotFound(self.room_id.to_string()))?
     }
 
     /// Fetch the static room state (map, mode, roster, tuning) once.

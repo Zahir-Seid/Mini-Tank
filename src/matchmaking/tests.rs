@@ -483,3 +483,61 @@ async fn unclaimed_reserved_seats_release_their_state_keys() {
     );
     clear_queue(&state, mode).await;
 }
+
+#[tokio::test]
+async fn room_actions_reject_bad_actor_or_phase() {
+    let Some(state) = test_state().await else {
+        eprintln!("skipping: Redis unavailable");
+        return;
+    };
+
+    let host = Uuid::new_v4();
+    // classic_3 leaves a free seat so the host's early start is still Waiting.
+    let (room_id, _code) = service::create_private_room(&state, host, "host", "classic_3", 1)
+        .await
+        .expect("private room created");
+    let handle = state.room_manager.get(room_id).await.expect("room handle");
+
+    // A stranger who is not seated cannot chat or start.
+    let stranger = Uuid::new_v4();
+    assert!(matches!(
+        handle.chat(stranger, "hello".to_string()).await,
+        Err(AppError::InvalidState)
+    ));
+    assert!(matches!(
+        handle.start_room(stranger).await,
+        Err(AppError::Unauthorized)
+    ));
+
+    // Rematch before the match is over is rejected.
+    assert!(matches!(
+        handle.rematch(host).await,
+        Err(AppError::InvalidState)
+    ));
+
+    let guest = Uuid::new_v4();
+    handle
+        .join_invited(guest, "guest".to_string())
+        .await
+        .expect("guest seated");
+
+    // Non-host cannot start; the host can, but only once.
+    assert!(matches!(
+        handle.start_room(guest).await,
+        Err(AppError::Unauthorized)
+    ));
+    handle.start_room(host).await.expect("host starts");
+    assert!(matches!(
+        handle.start_room(host).await,
+        Err(AppError::InvalidState)
+    ));
+
+    // A seated player may chat.
+    handle
+        .chat(guest, "gg".to_string())
+        .await
+        .expect("seated chat");
+
+    let _ = handle.shutdown().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}

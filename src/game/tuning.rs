@@ -148,3 +148,41 @@ impl Default for Tuning {
         }
     }
 }
+
+impl Tuning {
+    /// Invariants the simulation relies on. Called when a room actor starts.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.powerup_respawn_min_ticks == 0 || self.powerup_respawn_max_ticks == 0 {
+            return Err("powerup respawn min/max ticks must be greater than zero");
+        }
+        if self.powerup_respawn_min_ticks > self.powerup_respawn_max_ticks {
+            return Err("powerup respawn min ticks must not exceed max ticks");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_tuning_is_valid() {
+        assert!(Tuning::default().validate().is_ok());
+    }
+
+    #[test]
+    fn zero_powerup_respawn_is_rejected() {
+        let tuning = Tuning {
+            powerup_respawn_min_ticks: 0,
+            ..Default::default()
+        };
+        assert!(tuning.validate().is_err());
+
+        let tuning = Tuning {
+            powerup_respawn_max_ticks: 0,
+            ..Default::default()
+        };
+        assert!(tuning.validate().is_err());
+    }
+}

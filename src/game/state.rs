@@ -139,6 +139,8 @@ impl GameState {
             Vec::new()
         };
 
+        let color_slots = tuning.color_slots as usize;
+
         Self {
             tick: 0,
             phase: GamePhase::Waiting,
@@ -153,7 +155,7 @@ impl GameState {
             rng,
             next_entity_id,
             round: 1,
-            round_wins: vec![0; 4],
+            round_wins: vec![0; color_slots],
             captures: vec![0; 2],
             ctf_ticks: 0,
             powerups_enabled,
@@ -194,6 +196,10 @@ impl GameState {
                 ticks_remaining: self.tuning.countdown_ticks,
             };
         }
+    }
+
+    pub fn get_player(&self, id: Uuid) -> Option<&Player> {
+        self.players.iter().find(|p| p.id == id)
     }
 
     pub fn get_player_mut(&mut self, id: Uuid) -> Option<&mut Player> {
@@ -2390,5 +2396,15 @@ mod tests {
             "held must clear after {} ticks without input",
             state.tuning.input_timeout_ticks
         );
+    }
+
+    #[test]
+    fn round_wins_are_sized_by_seat_count() {
+        let tuning = Tuning {
+            color_slots: 2,
+            ..Default::default()
+        };
+        let state = GameState::new(GameMode::Classic, test_map(), tuning, 7);
+        assert_eq!(state.round_wins.len(), 2);
     }
 }

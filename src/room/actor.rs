@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use redis::aio::ConnectionManager;
 use tokio::sync::{broadcast, mpsc, oneshot};
-use tokio::time::{Duration, interval};
+use tokio::time::{Duration, MissedTickBehavior, interval};
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -92,6 +92,7 @@ impl RoomActor {
             countdown_ticks: (app_config.countdown_secs * app_config.tick_rate_hz) as u32,
             ..Default::default()
         };
+        tuning.validate().expect("tuning invariants");
         let state =
             GameState::with_powerups(config.mode, map, tuning, seed, config.powerups_enabled);
         let last_phase = state.phase.clone();
@@ -132,6 +133,9 @@ impl RoomActor {
         );
         let tick_ms = self.app_config.tick_interval_ms();
         let mut tick_interval = interval(Duration::from_millis(tick_ms));
+        // If the actor is late, delay instead of bursting catch-up ticks (which
+        // would rewind the simulation and flood clients with snapshots).
+        tick_interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
         info!(room_id = %self.config.room_id, "Room actor started");
 
@@ -168,7 +172,7 @@ impl RoomActor {
                 conn_id,
                 reply,
             } => self.handle_join(player_id, username, via_invite, conn_id, reply),
-            RoomCommand::StartRoom { player_id } => self.handle_start_room(player_id),
+            RoomCommand::StartRoom { player_id, reply } => self.handle_start_room(player_id, reply),
             RoomCommand::Input {
                 player_id,
                 button,
@@ -183,8 +187,12 @@ impl RoomActor {
             RoomCommand::Reconnect { player_id, conn_id } => {
                 self.handle_reconnect(player_id, conn_id)
             }
-            RoomCommand::Rematch { player_id } => self.handle_rematch(player_id),
-            RoomCommand::Chat { player_id, content } => self.handle_chat(player_id, content),
+            RoomCommand::Rematch { player_id, reply } => self.handle_rematch(player_id, reply),
+            RoomCommand::Chat {
+                player_id,
+                content,
+                reply,
+            } => self.handle_chat(player_id, content, reply),
             RoomCommand::RequestRoomState { reply } => {
                 let dto = self.state.room_state_dto(self.config.room_id);
                 let _ = reply.send(dto);
@@ -251,11 +259,13 @@ impl RoomActor {
 
     /// Host-only early start: fill every empty seat with a bot, then run the
     /// countdown. Auto-start when the room is full is handled by `seat_player`.
-    fn handle_start_room(&mut self, player_id: Uuid) {
+    fn handle_start_room(&mut self, player_id: Uuid, reply: oneshot::Sender<Result<(), AppError>>) {
         if self.config.host_id != Some(player_id) {
+            let _ = reply.send(Err(AppError::Unauthorized));
             return;
         }
         if !self.state.phase.is_waiting() {
+            let _ = reply.send(Err(AppError::InvalidState));
             return;
         }
         while self.state.players.len() < self.config.max_players {
@@ -266,6 +276,7 @@ impl RoomActor {
         // Minimum two tanks: with one host and max_players >= 2 the loop above
         // already added at least one bot.
         self.state.start_countdown();
+        let _ = reply.send(Ok(()));
     }
 
     fn seat_player(&mut self, player_id: Uuid, username: String, controller: Controller) {
@@ -376,8 +387,13 @@ impl RoomActor {
         }
     }
 
-    fn handle_rematch(&mut self, player_id: Uuid) {
+    fn handle_rematch(&mut self, player_id: Uuid, reply: oneshot::Sender<Result<(), AppError>>) {
         if !matches!(self.state.phase, GamePhase::MatchOver { .. }) {
+            let _ = reply.send(Err(AppError::InvalidState));
+            return;
+        }
+        if self.state.get_player(player_id).is_none() {
+            let _ = reply.send(Err(AppError::InvalidState));
             return;
         }
         self.rematch_votes.insert(player_id);
@@ -390,6 +406,7 @@ impl RoomActor {
             .map(|p| p.id)
             .collect();
         if humans.is_empty() {
+            let _ = reply.send(Ok(()));
             return;
         }
         if humans.iter().all(|id| self.rematch_votes.contains(id)) {
@@ -398,22 +415,29 @@ impl RoomActor {
             self.match_over_ticks = 0;
             info!(room_id = %self.config.room_id, "Rematch started");
         }
+        let _ = reply.send(Ok(()));
     }
 
-    fn handle_chat(&mut self, player_id: Uuid, content: String) {
+    fn handle_chat(
+        &mut self,
+        player_id: Uuid,
+        content: String,
+        reply: oneshot::Sender<Result<(), AppError>>,
+    ) {
+        // Only seated players may speak, so a stale or foreign socket cannot
+        // inject chat into a room it is not part of.
+        let Some(player) = self.state.get_player(player_id) else {
+            let _ = reply.send(Err(AppError::InvalidState));
+            return;
+        };
+        let username = player.username.clone();
         let content: String = content.chars().take(200).collect();
-        let username = self
-            .state
-            .players
-            .iter()
-            .find(|p| p.id == player_id)
-            .map(|p| p.username.clone())
-            .unwrap_or_else(|| player_id.to_string());
         self.broadcast(ServerMessage::ChatMessage {
             player_id,
             username,
             content,
         });
+        let _ = reply.send(Ok(()));
     }
 
     fn tick(&mut self) -> bool {

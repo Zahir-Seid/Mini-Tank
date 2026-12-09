@@ -22,6 +22,7 @@ pub enum RoomCommand {
     /// Host-only: fill empty seats with bots and start the countdown.
     StartRoom {
         player_id: Uuid,
+        reply: oneshot::Sender<Result<(), AppError>>,
     },
     Input {
         player_id: Uuid,
@@ -39,10 +40,12 @@ pub enum RoomCommand {
     },
     Rematch {
         player_id: Uuid,
+        reply: oneshot::Sender<Result<(), AppError>>,
     },
     Chat {
         player_id: Uuid,
         content: String,
+        reply: oneshot::Sender<Result<(), AppError>>,
     },
     Shutdown,
     /// Internal: return the static room data once, for the joining client.
