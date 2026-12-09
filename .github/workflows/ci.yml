@@ -33,6 +33,26 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
+      # The headless client match is skipped when no server is running, so
+      # start one and prove the client can log in, match and play 600 ticks.
+      - name: Build the client
+        run: cargo build -p minitank-client --all-targets
+      - name: Start the server
+        run: |
+          cargo build -p mini-Tank
+          ./target/debug/mini-Tank &
+          for _ in $(seq 1 30); do
+            if curl -s -o /dev/null -X POST http://127.0.0.1:3000/auth/login \
+              -H 'content-type: application/json' -d '{}'; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "server did not start" >&2
+          exit 1
+      - name: Headless client match (600 ticks)
+        run: cargo test -p minitank-client --test headless -- --nocapture
+
   audit:
     runs-on: ubuntu-latest
     steps:
