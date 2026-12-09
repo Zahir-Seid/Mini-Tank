@@ -32,13 +32,17 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y \
     libssl3 \
     ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    # Run as an unprivileged user; the binary is read/execute only.
+    && useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin minitank
 
 # Copy binary from builder
 COPY --from=builder /app/target/release/mini-Tank ./mini-tank
 
-# Copy .env as fallback (real deployments use env vars directly)
-COPY .env.example .env
+# No baked-in .env: secrets come from the environment (compose or orchestrator).
+ENV RUST_LOG=minitank=info
+
+USER minitank
 
 EXPOSE 3000
 
