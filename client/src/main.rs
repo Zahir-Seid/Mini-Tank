@@ -43,6 +43,11 @@ async fn main() {
     static MONO_FONT: FontAsset = FontAsset::Path("assets/fonts/NotoSansMono-Regular.ttf");
     let mut ply = Ply::<()>::new(&DEFAULT_FONT).await;
 
+    // M0/M2 prep: prove that Ply storage works on this platform (the saved
+    // login depends on it). Printed once and shown in the overlay.
+    let storage_line = probe_storage().await;
+    println!("{storage_line}");
+
     let mut server = make_server();
     let mut spike = Spike::new(SERVER_URL, get_time());
     let mut printed = 0usize;
@@ -64,6 +69,7 @@ async fn main() {
             .height(grow!())
             .layout(|layout| layout.align(Left, Top).direction(TopToBottom))
             .children(|ui| {
+                ui.text(&storage_line, |text| text.font_size(16).color(0x88CC88));
                 ui.text(
                     &format!(
                         "MiniTank M0 spike | {:.1}s | {} | update {:.1} ms",
@@ -89,5 +95,22 @@ async fn main() {
         ui.show(|_| {}).await;
 
         next_frame().await;
+    }
+}
+
+/// Write, read back and compare one value through Ply storage.
+async fn probe_storage() -> String {
+    let storage = match Storage::new("minitank").await {
+        Ok(storage) => storage,
+        Err(error) => return format!("storage: open failed ({error})"),
+    };
+    let value = format!("probe-{}", get_time() as u64);
+    if let Err(error) = storage.save_string("m0_probe.txt", &value).await {
+        return format!("storage: save failed ({error})");
+    }
+    match storage.load_string("m0_probe.txt").await {
+        Ok(Some(loaded)) if loaded == value => format!("storage: OK ({loaded})"),
+        Ok(other) => format!("storage: read-back mismatch ({other:?})"),
+        Err(error) => format!("storage: load failed ({error})"),
     }
 }
