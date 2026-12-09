@@ -52,6 +52,15 @@ pub enum AppError {
     #[error("Invalid map for this mode")]
     InvalidMap,
 
+    #[error("Invalid username: 3-20 characters, letters, digits, '_' or '-'")]
+    InvalidUsername,
+
+    #[error("Too many requests")]
+    RateLimited,
+
+    #[error("Server is at capacity, try again later")]
+    ServerBusy,
+
     #[error("Game already started")]
     GameAlreadyStarted,
 
@@ -94,6 +103,9 @@ impl IntoResponse for AppError {
 
             AppError::InvalidGameMode => StatusCode::BAD_REQUEST,
             AppError::InvalidMap => StatusCode::BAD_REQUEST,
+            AppError::InvalidUsername => StatusCode::BAD_REQUEST,
+            AppError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            AppError::ServerBusy => StatusCode::SERVICE_UNAVAILABLE,
             AppError::GameAlreadyStarted => StatusCode::CONFLICT,
 
             AppError::Redis(_) => StatusCode::SERVICE_UNAVAILABLE,

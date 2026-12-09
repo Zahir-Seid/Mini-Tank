@@ -12,9 +12,13 @@ mod auth;
 mod config;
 mod error;
 mod game;
+mod limits;
 mod matchmaking;
 mod room;
 mod ws;
+
+#[cfg(test)]
+mod test_support;
 
 use auth::jwt::JwtService;
 use config::Config;
@@ -166,7 +170,11 @@ async fn main() -> Result<()> {
     info!("Server listening on http://{}", addr);
     info!("Swagger UI at http://{}/swagger-ui", addr);
 
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
 
     Ok(())
 }

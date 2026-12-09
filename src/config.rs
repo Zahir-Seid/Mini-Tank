@@ -19,6 +19,10 @@ pub struct Config {
     pub max_players_ctf_3v3: usize,
     pub reconnect_window_secs: u64,
     pub matchmaking_timeout_secs: u64,
+    /// Trust `X-Forwarded-For` for the client IP (only behind our own proxy).
+    pub trusted_proxy: bool,
+    /// Hard cap on live rooms; new rooms are refused past it.
+    pub max_rooms: usize,
 }
 
 impl Config {
@@ -53,6 +57,10 @@ impl Config {
             matchmaking_timeout_secs: env::var("MATCHMAKING_TIMEOUT_SECS")
                 .unwrap_or_else(|_| "30".to_string())
                 .parse()?,
+            trusted_proxy: env::var("TRUSTED_PROXY")
+                .map(|value| matches!(value.as_str(), "1" | "true" | "yes"))
+                .unwrap_or(false),
+            max_rooms: parse_usize("MAX_ROOMS", 1000)?,
         })
     }
 
