@@ -5,9 +5,10 @@ HTTP + WebSocket with Redis-backed matchmaking.
 
 ## Requirements
 
-- Rust (edition 2024 toolchain)
+- Rust (edition 2024 toolchain; pinned in `rust-toolchain.toml`)
 - Redis 7 (or use `docker compose`)
 - Optional: Docker + Docker Compose
+- Linux only: `libasound2-dev` + `pkg-config` to build the client's audio
 
 ## Run locally
 
