@@ -517,3 +517,28 @@ Waiting -> Countdown -> InProgress -> RoundOver -> Countdown (next round)
 | press\_seq | Monotonic counter of press edges, used by the server to fire exactly once per press |
 | Interpolation delay | Deliberate render lag (about 2 ticks) that smooths network jitter |
 | Effect | A requested side effect returned by the reducer |
+
+## M3 implementation notes (client v0.1)
+
+Recorded while implementing M3; `docs/protocol.md` remains authoritative.
+
+- `leave_room` now exists as a client message (it did not when this document
+  was written). The server releases `player:{id}:state`, turns the seat into a
+  bot, and shuts the room down when no humans remain. Creating a private room
+  also leaves the current room first, so a restart cannot get stuck.
+- Reconnect: the server re-attaches from `player:{id}:state` on connect. The
+  client must not send `join_room` after a reconnect; `room_state` is a full
+  reset of `MatchView`. A `join_room` 404 means the room is gone (rooms are
+  in-memory and do not survive a server restart): show a notice and go Home.
+- The host receives `room_state` immediately after `room_created` over the
+  WebSocket, so the host path matches the guest path. The HTTP create endpoint
+  still requires a follow-up `join_room`.
+- Snapshot tanks carry `shield_ticks` / `rapid_ticks` / `multi_ticks`, so HUD
+  buff timers come from the server instead of being guessed from `Tuning`.
+- `ply-engine` 1.1.1 (macroquad-ply 0.4.14) exposes no gamepad API and no
+  window-focus event. Gamepad A input and release-on-blur are therefore not
+  implemented; audio cannot be muted when the app is backgrounded.
+- Ply processes pointer presses at the start of the next frame. The UI action
+  buffer must live for the whole app, not one frame, or every click is lost.
+- Ply `Storage` works on desktop; the web backend is verified separately in a
+  browser (it is the same `storage` feature).
