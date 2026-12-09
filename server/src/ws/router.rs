@@ -149,8 +149,8 @@ pub async fn route(
         }
 
         // Handled by the gateway (needs the snapshot subscription).
-        ClientMessage::JoinRoom { .. } | ClientMessage::JoinPrivateRoom { .. } => {
-            Some(ServerMessage::error(400, "Join via gateway only"))
-        }
+        ClientMessage::JoinRoom { .. }
+        | ClientMessage::JoinPrivateRoom { .. }
+        | ClientMessage::LeaveRoom => Some(ServerMessage::error(400, "Handled by gateway only")),
     }
 }

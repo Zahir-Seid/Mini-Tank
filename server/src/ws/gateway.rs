@@ -335,6 +335,40 @@ async fn handle_inbound(text: &str, state: &AppState, ctx: &mut InboundContext<'
             }
             return;
         }
+        ClientMessage::LeaveRoom => {
+            let mut queue = MatchmakingQueue::new(state.redis.clone());
+            let room_id = match *ctx.current_room_id {
+                Some(room_id) => Some(room_id),
+                None => match queue.get_player_state(ctx.player_id).await {
+                    Ok(Some(value)) => match PlayerState::parse(&value) {
+                        Some(PlayerState::Room(room_id)) => Some(room_id),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+            };
+
+            if let Some(room_id) = room_id {
+                // Drop the roster entry and the assignment first so the room's
+                // cleanup cannot push a game_over to a player who just left.
+                let mut redis = state.redis.clone();
+                let _ = redis::cmd("SREM")
+                    .arg(format!("room:{room_id}:players"))
+                    .arg(ctx.player_id.to_string())
+                    .query_async::<i64>(&mut redis)
+                    .await;
+                let _ = queue
+                    .release_player_state(ctx.player_id, &PlayerState::in_room(room_id))
+                    .await;
+                if let Ok(handle) = state.room_manager.get(room_id).await {
+                    let _ = handle.leave(ctx.player_id).await;
+                }
+            }
+
+            *ctx.current_room_id = None;
+            *ctx.snapshot_rx = None;
+            return;
+        }
         ClientMessage::JoinPrivateRoom { invite_code } => {
             match crate::matchmaking::service::join_private_room(
                 state,

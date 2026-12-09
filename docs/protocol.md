@@ -100,6 +100,16 @@ only `{room_id, invite_code}` and the client must connect and send `join_room`.
 The map must exist and match the mode family: maps 1–3 are Classic, maps 4–5
 are CTF.
 
+### `leave_room`
+
+Leave the current room. The player's `player:{id}:state` assignment is
+released, the tank is handed to a bot, and the room shuts down if no humans
+remain. The socket stays open and can join matchmaking again.
+
+```json
+{ "v": 2, "type": "leave_room" }
+```
+
 ### `join_private_room`
 
 Join a private room by invite code. The server seats the player and sends

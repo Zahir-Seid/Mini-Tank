@@ -44,7 +44,7 @@ fn client_fixtures_round_trip() {
         assert_eq!(encoded, value, "{name} did not round-trip");
         count += 1;
     }
-    assert_eq!(count, 10, "one fixture per client message type");
+    assert_eq!(count, 11, "one fixture per client message type");
 }
 
 #[test]

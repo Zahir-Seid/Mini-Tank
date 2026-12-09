@@ -98,6 +98,15 @@ impl RoomHandle {
             .map_err(|_| AppError::RoomNotFound(self.room_id.to_string()))?
     }
 
+    /// Leave the room; the seat becomes a bot.
+    pub async fn leave(&self, player_id: Uuid) -> AppResult<()> {
+        let (reply, rx) = oneshot::channel();
+        self.send(RoomCommand::LeaveRoom { player_id, reply })
+            .await?;
+        rx.await
+            .map_err(|_| AppError::RoomNotFound(self.room_id.to_string()))?
+    }
+
     /// Fill unreserved seats with bots after a matchmaking timeout.
     pub async fn fill_bot_seats(&self) -> AppResult<()> {
         self.send(RoomCommand::FillBotSeats).await

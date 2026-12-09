@@ -24,6 +24,9 @@ pub struct InboundEnvelope {
 pub enum ClientMessage {
     /// Attach this WebSocket to a room and subscribe to its snapshots.
     JoinRoom { room_id: Uuid },
+    /// Leave the current room. The seat becomes a bot and the room shuts
+    /// down when no humans remain.
+    LeaveRoom,
     /// Player input. One button for the whole tank.
     Input {
         button: bool,

@@ -66,6 +66,8 @@ pub struct RoomActor {
     latest_conn: HashMap<Uuid, u64>,
     rematch_votes: HashSet<Uuid>,
     had_humans: bool,
+    /// A `leave_room` left no humans: shut down after replying.
+    leave_shutdown: bool,
     idle_ticks: u32,
     match_over_ticks: u32,
     /// Phase of the previous tick, to emit `match_over` once.
@@ -113,6 +115,7 @@ impl RoomActor {
             latest_conn: HashMap::new(),
             rematch_votes: HashSet::new(),
             had_humans: false,
+            leave_shutdown: false,
             idle_ticks: 0,
             match_over_ticks: 0,
             last_phase,
@@ -147,7 +150,13 @@ impl RoomActor {
                             info!(room_id = %self.config.room_id, "Room shutting down");
                             break;
                         }
-                        Some(cmd) => self.handle_command(cmd),
+                        Some(cmd) => {
+                            self.handle_command(cmd);
+                            if self.leave_shutdown {
+                                info!(room_id = %self.config.room_id, "Last human left - shutting down");
+                                break;
+                            }
+                        }
                     }
                 }
                 _ = tick_interval.tick() => {
@@ -178,6 +187,7 @@ impl RoomActor {
                 conn_id,
                 reply,
             } => self.handle_claim_seat(player_id, username, conn_id, reply),
+            RoomCommand::LeaveRoom { player_id, reply } => self.handle_leave_room(player_id, reply),
             RoomCommand::FillBotSeats => self.handle_fill_bot_seats(),
             RoomCommand::StartRoom { player_id, reply } => self.handle_start_room(player_id, reply),
             RoomCommand::Input {
@@ -296,6 +306,49 @@ impl RoomActor {
         self.seat_player(player_id, username, Controller::Human);
         self.had_humans = true;
         let _ = reply.send(Ok(true));
+    }
+
+    /// Hand the leaving player's tank to a bot. The room keeps running only
+    /// while another human is still seated.
+    fn handle_leave_room(&mut self, player_id: Uuid, reply: oneshot::Sender<Result<(), AppError>>) {
+        let Some(index) = self.state.players.iter().position(|p| p.id == player_id) else {
+            let _ = reply.send(Ok(()));
+            return;
+        };
+
+        {
+            let player = &mut self.state.players[index];
+            player.controller = Controller::Bot;
+            player.held = false;
+            if player.is_disconnected() {
+                player.status = PlayerStatus::Alive;
+            }
+        }
+
+        self.latest_conn.remove(&player_id);
+        self.rematch_votes.remove(&player_id);
+        self.disconnect_timers
+            .retain(|timer| timer.player_id != player_id);
+
+        if self.config.host_id == Some(player_id) {
+            self.config.host_id = self
+                .state
+                .players
+                .iter()
+                .find(|player| player.id != player_id && player.is_human())
+                .map(|player| player.id);
+        }
+
+        let humans_left = self
+            .state
+            .players
+            .iter()
+            .any(|player| player.is_human() && player.id != player_id);
+        if !humans_left {
+            self.leave_shutdown = true;
+        }
+
+        let _ = reply.send(Ok(()));
     }
 
     /// Fill seats that no human reservation holds with bots, then start the

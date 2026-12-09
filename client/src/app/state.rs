@@ -32,6 +32,8 @@ pub struct LobbyState {
     pub queued: bool,
     /// Send the queue join as soon as the socket is open.
     pub pending_join: bool,
+    /// The next room_state is a practice room: start it with bots.
+    pub practice: bool,
 }
 
 #[derive(Debug, Clone, Default)]

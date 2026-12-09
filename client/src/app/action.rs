@@ -40,6 +40,8 @@ pub enum Action {
     Logout,
 
     QuickMatch(String),
+    /// Create a private room and immediately start it with bots.
+    Practice,
     CancelQueue,
 
     Rematch,

@@ -351,6 +351,11 @@ The mapper merges sources into `down` and a count of press edges per frame. Each
 - On window blur or app background, send a release immediately.
 - On resume, the button state starts as up.
 
+**Known engine limits (checked 2026-12-09).** `ply-engine` 1.1.1 is the latest
+published version, and it bundles `macroquad-ply` 0.4.14, which exposes no
+gamepad API and no window-focus event. Gamepad A input and release-on-blur are
+therefore not implemented; recheck when Ply adds them.
+
 ## 11. UI Design (Ply)
 
 - **Widgets:** Button, TextField (with password mode), Panel, Toast, Modal, ChatBox, PlayerList, ModePicker.

@@ -373,3 +373,77 @@ async fn reconnect_before_claiming_keeps_the_reserved_seat() {
         .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
+
+/// leave_room releases the seat assignment and shuts the room down when the
+/// last human leaves; the tank is handed to a bot first.
+#[tokio::test]
+async fn leave_room_releases_the_seat_and_shuts_the_room_down() {
+    let Some(state) = test_state().await else {
+        eprintln!("skipping: Redis unavailable");
+        return;
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let app = crate::build_router(state.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let player = Uuid::new_v4();
+    let ticket = mint_ticket(&state, player).await;
+    let mut stream = handshake(addr, &ticket).await;
+
+    let create = br#"{"v":2,"type":"create_private_room","mode":"classic_3","map_id":1}"#;
+    stream
+        .write_all(&masked_text_frame(create))
+        .await
+        .expect("create written");
+
+    let created = tokio::time::timeout(Duration::from_secs(5), read_text_frame(&mut stream))
+        .await
+        .expect("room_created timed out");
+    let created: serde_json::Value = serde_json::from_str(&created).expect("json");
+    assert_eq!(created["type"], "room_created");
+    let room_id: Uuid = created["room_id"]
+        .as_str()
+        .expect("room id")
+        .parse()
+        .expect("uuid");
+
+    let attached = tokio::time::timeout(Duration::from_secs(5), read_text_frame(&mut stream))
+        .await
+        .expect("room_state timed out");
+    let attached: serde_json::Value = serde_json::from_str(&attached).expect("json");
+    assert_eq!(attached["type"], "room_state");
+
+    let leave = br#"{"v":2,"type":"leave_room"}"#;
+    stream
+        .write_all(&masked_text_frame(leave))
+        .await
+        .expect("leave written");
+
+    // The assignment disappears and the room (no humans left) shuts down.
+    let mut redis = state.redis.clone();
+    let key = format!("player:{player}:state");
+    let released = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let exists: i64 = redis::cmd("EXISTS")
+                .arg(&key)
+                .query_async(&mut redis)
+                .await
+                .unwrap_or(1);
+            if exists == 0 && state.room_manager.get(room_id).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        released.is_ok(),
+        "leave_room must release the assignment and shut the room down"
+    );
+}

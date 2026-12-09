@@ -23,6 +23,7 @@ pub fn draw(ui: &mut Ui<'_, ()>, app: &AppState, actions: &UiActions) {
             ] {
                 widgets::button(ui, label, actions, Action::QuickMatch(mode.to_string()));
             }
+            widgets::button(ui, "Practice (vs bots)", actions, Action::Practice);
             widgets::button(ui, "Log out", actions, Action::Logout);
         });
     });

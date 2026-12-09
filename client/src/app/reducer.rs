@@ -100,6 +100,20 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
             effects
         }
+        Action::Practice => {
+            if state.session.is_none() {
+                return vec![];
+            }
+            if !state.conn.is_open() {
+                state.toast("Not connected - try again in a moment");
+                return vec![];
+            }
+            state.lobby.practice = true;
+            vec![Effect::Send(ClientMessage::CreatePrivateRoom {
+                mode: "classic_4".to_string(),
+                map_id: 1,
+            })]
+        }
         Action::CancelQueue => {
             state.lobby.queued = false;
             state.lobby.pending_join = false;
@@ -117,9 +131,9 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         Action::LeaveRoom => {
             state.match_view = None;
             state.lobby = Default::default();
-            state.conn = ConnState::Disconnected;
             state.screen = Screen::Home;
-            vec![Effect::CloseSocket]
+            // The socket stays open: leave_room releases the seat server-side.
+            vec![Effect::Send(ClientMessage::LeaveRoom)]
         }
         Action::ToggleDebug => {
             state.debug_overlay = !state.debug_overlay;
@@ -281,7 +295,14 @@ fn reduce_server(state: &mut AppState, message: ServerMessage, bytes: usize) -> 
             state.stats = Stats::default();
             state.reconnect_deadline = None;
             state.screen = Screen::Match;
-            vec![]
+            if state.lobby.practice {
+                state.lobby.practice = false;
+                // The host is already seated: this fills every empty seat
+                // with bots and starts the countdown.
+                vec![Effect::Send(ClientMessage::StartRoom)]
+            } else {
+                vec![]
+            }
         }
         ServerMessage::Snapshot { snapshot, .. } => {
             if let Some(view) = &mut state.match_view
@@ -844,6 +865,50 @@ mod tests {
             },
         );
         assert!(state.press_seq > seq);
+    }
+
+    #[test]
+    fn leave_room_keeps_the_socket_open() {
+        let mut state = logged_in();
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(fixture("server_room_state.json")),
+                bytes: 100,
+            }),
+        );
+
+        let effects = reduce(&mut state, Action::LeaveRoom);
+        assert_eq!(state.screen, Screen::Home);
+        assert!(state.match_view.is_none());
+        assert!(state.conn.is_open(), "leaving must not drop the connection");
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Send(ClientMessage::LeaveRoom)]
+        ));
+    }
+
+    #[test]
+    fn practice_creates_a_room_then_starts_it() {
+        let mut state = logged_in();
+        let effects = reduce(&mut state, Action::Practice);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Send(ClientMessage::CreatePrivateRoom { .. })]
+        ));
+
+        let effects = reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(fixture("server_room_state.json")),
+                bytes: 100,
+            }),
+        );
+        assert_eq!(state.screen, Screen::Match);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Send(ClientMessage::StartRoom)]
+        ));
     }
 
     #[test]

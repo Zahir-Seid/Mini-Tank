@@ -7,6 +7,12 @@ use minitank_core::protocol::snapshot::RoomStateDto;
 /// All commands the room actor can receive via its channel.
 #[derive(Debug)]
 pub enum RoomCommand {
+    /// Leave the room: the tank becomes a bot and the room shuts down when no
+    /// humans remain.
+    LeaveRoom {
+        player_id: Uuid,
+        reply: oneshot::Sender<Result<(), AppError>>,
+    },
     /// Attach a player to a seat. The reply tells the gateway whether the
     /// socket may attach to the room's snapshot stream. `via_invite` marks a
     /// join already authorized by an invite code (private rooms). `conn_id` is
