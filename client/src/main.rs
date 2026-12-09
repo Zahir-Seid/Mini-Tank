@@ -40,6 +40,7 @@ fn make_server() -> Box<dyn minitank_client::spike::ServerControl> {
 #[macroquad::main(window_conf)]
 async fn main() {
     static DEFAULT_FONT: FontAsset = FontAsset::Path("assets/fonts/NotoSans-Regular.ttf");
+    static MONO_FONT: FontAsset = FontAsset::Path("assets/fonts/NotoSansMono-Regular.ttf");
     let mut ply = Ply::<()>::new(&DEFAULT_FONT).await;
 
     let mut server = make_server();
@@ -61,7 +62,7 @@ async fn main() {
         ui.element()
             .width(grow!())
             .height(grow!())
-            .layout(|layout| layout.align(Left, Top))
+            .layout(|layout| layout.align(Left, Top).direction(TopToBottom))
             .children(|ui| {
                 ui.text(
                     &format!(
@@ -77,7 +78,12 @@ async fn main() {
                     |text| text.font_size(20).color(0xFFFFFF),
                 );
                 for line in spike.recent_log(22) {
-                    ui.text(&line, |text| text.font_size(14).color(0xCCCCCC));
+                    // Keep each entry on one line: the overlay is not a log
+                    // viewer, and long lines would run off screen.
+                    let line: String = line.chars().take(118).collect();
+                    ui.text(&line, |text| {
+                        text.font(&MONO_FONT).font_size(14).color(0xCCCCCC)
+                    });
                 }
             });
         ui.show(|_| {}).await;
