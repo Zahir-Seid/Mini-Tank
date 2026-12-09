@@ -499,3 +499,35 @@ fn classic_regression_100_matches_per_map() {
         assert!(p > 0.7, "map {map_id}: win rate {p:.2}");
     }
 }
+
+/// 100 seeded matches per map with the skills swapped between sides, for a
+/// side-bias-free win rate. Long: `cargo test ... -- --ignored`.
+#[test]
+#[ignore = "600 seeded matches; owner: bot work"]
+fn classic_100_matches_per_map_both_sides() {
+    for map_id in [1u8, 2, 3] {
+        let forward = run_tournament(
+            MatchConfig {
+                map_id,
+                ..classic(1.0, 0.2)
+            },
+            100,
+            2000,
+        );
+        let reverse = run_tournament(
+            MatchConfig {
+                map_id,
+                ..classic(0.2, 1.0)
+            },
+            100,
+            5000,
+        );
+        let high_wins = forward.wins_a + reverse.wins_b;
+        let matches = forward.matches + reverse.matches;
+        let rate = high_wins as f64 / matches as f64;
+        println!(
+            "map {map_id}: skill 1.0 win rate {rate:.3} ({high_wins}/{matches}), hazard share {:.4}",
+            (forward.hazard_death_share() + reverse.hazard_death_share()) / 2.0
+        );
+    }
+}
