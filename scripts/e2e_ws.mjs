@@ -266,8 +266,8 @@ async function openRoom({ mode, mapId, players }) {
   for (const player of players.slice(1)) {
     player.ws.send({ v: 2, type: "join_private_room", invite_code: created.invite_code });
   }
-  // Host attaches to the room stream.
-  host.ws.send({ v: 2, type: "join_room", room_id: roomId });
+  // The host is already attached: the server sends room_state right after
+  // room_created, so no join_room is needed here.
 
   await Promise.all(stateWaiters);
   return roomId;
@@ -530,7 +530,6 @@ async function ctfScenario() {
   for (const client of clients.slice(1)) {
     client.ws.send({ v: 2, type: "join_private_room", invite_code: created.invite_code });
   }
-  host.ws.send({ v: 2, type: "join_room", room_id: created.room_id });
   await Promise.all(stateWaiters);
   console.log("room ready, waiting for countdown");
 

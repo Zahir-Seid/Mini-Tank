@@ -352,8 +352,20 @@ async fn handle_inbound(text: &str, state: &AppState, ctx: &mut InboundContext<'
     )
     .await
     {
+        // `room_created` means the host is already seated. Attach the socket
+        // right after it so the host gets `room_state` exactly like a guest
+        // who joined with an invite code.
+        let created_room = match &response {
+            ServerMessage::RoomCreated { room_id, .. } => Some(*room_id),
+            _ => None,
+        };
         let json = response.to_json();
         let _ = ctx.sender.send(Message::Text(json.into())).await;
+        if let Some(room_id) = created_room
+            && let Ok(handle) = state.room_manager.get(room_id).await
+        {
+            attach_room(ctx.sender, &handle, ctx.current_room_id, ctx.snapshot_rx).await;
+        }
     }
 }
 

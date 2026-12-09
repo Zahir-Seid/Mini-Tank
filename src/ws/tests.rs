@@ -54,6 +54,29 @@ async fn handshake(addr: SocketAddr, ticket: &str) -> TcpStream {
     stream
 }
 
+/// Read one unmasked server text frame.
+async fn read_text_frame(stream: &mut TcpStream) -> String {
+    let mut header = [0u8; 2];
+    stream.read_exact(&mut header).await.expect("frame header");
+    assert_eq!(header[0] & 0x0f, 0x1, "expected a text frame");
+    assert_eq!(header[1] & 0x80, 0, "server frames are not masked");
+
+    let mut len = (header[1] & 0x7f) as usize;
+    if len == 126 {
+        let mut ext = [0u8; 2];
+        stream.read_exact(&mut ext).await.expect("len16");
+        len = u16::from_be_bytes(ext) as usize;
+    } else if len == 127 {
+        let mut ext = [0u8; 8];
+        stream.read_exact(&mut ext).await.expect("len64");
+        len = u64::from_be_bytes(ext) as usize;
+    }
+
+    let mut payload = vec![0u8; len];
+    stream.read_exact(&mut payload).await.expect("payload");
+    String::from_utf8(payload).expect("utf8")
+}
+
 fn masked_text_frame(payload: &[u8]) -> Vec<u8> {
     assert!(payload.len() < 65536);
     let mask = [0x11u8, 0x22, 0x33, 0x44];
@@ -200,4 +223,45 @@ async fn missing_ticket_is_unauthorized() {
     }
     let head = String::from_utf8_lossy(&response);
     assert!(head.starts_with("HTTP/1.1 401"), "got {head}");
+}
+
+#[tokio::test]
+async fn host_gets_room_state_after_room_created() {
+    let Some(state) = test_state().await else {
+        eprintln!("skipping: Redis unavailable");
+        return;
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let app = crate::build_router(state.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let ticket = mint_ticket(&state, Uuid::new_v4()).await;
+    let mut stream = handshake(addr, &ticket).await;
+
+    let create = br#"{"v":2,"type":"create_private_room","mode":"classic_3","map_id":1}"#;
+    stream
+        .write_all(&masked_text_frame(create))
+        .await
+        .expect("create written");
+
+    let first = tokio::time::timeout(Duration::from_secs(5), read_text_frame(&mut stream))
+        .await
+        .expect("room_created timed out");
+    let first: serde_json::Value = serde_json::from_str(&first).expect("json");
+    assert_eq!(first["type"], "room_created");
+
+    // The host is seated at creation, so the socket attaches immediately:
+    // room_state follows room_created without a join_room round trip.
+    let second = tokio::time::timeout(Duration::from_secs(5), read_text_frame(&mut stream))
+        .await
+        .expect("room_state timed out");
+    let second: serde_json::Value = serde_json::from_str(&second).expect("json");
+    assert_eq!(second["type"], "room_state");
+    assert_eq!(second["state"]["room_id"], first["room_id"]);
 }
