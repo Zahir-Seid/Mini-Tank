@@ -117,10 +117,7 @@ mod tests {
         assert!(!registry.is_current(player, 1).await);
         assert!(registry.is_current(player, 2).await);
 
-        assert!(matches!(
-            old_rx.recv().await,
-            Some(Outbound::Superseded)
-        ));
+        assert!(matches!(old_rx.recv().await, Some(Outbound::Superseded)));
 
         registry
             .send(player, &ServerMessage::error(400, "hello"))
