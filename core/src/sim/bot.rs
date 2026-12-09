@@ -538,11 +538,7 @@ impl BotBrain {
         // toward. String pulling alone can cut a corner across a hazard.
         // Hysteresis: once thrusting, tolerate a wider alignment window so
         // the hold is not broken every tick by the zigzagging path.
-        let align_factor = if ctx.bot.held {
-            bots.approach_tolerance_factor * 1.5
-        } else {
-            bots.approach_tolerance_factor
-        };
+        let align_factor = bots.approach_tolerance_factor;
         let mut waypoint = grid.center(self.path.first().copied().unwrap_or(target_cell));
         let mut hold_allowed = false;
         for cell in self.path.iter().take(8) {
@@ -620,6 +616,28 @@ impl BotBrain {
             waypoint,
         };
         if hold_allowed && diff.abs() < tolerance * align_factor {
+            return Input {
+                button: true,
+                press_seq: ctx.bot.last_press_seq,
+            };
+        }
+
+        // Corner escape: no path cell passed the aligned+safe test, but any
+        // safe heading that still points toward the waypoint gets the tank
+        // unwedged (collision slides it along the obstacle).
+        let to_waypoint = (waypoint - ctx.bot.position).normalized();
+        let facing = forward(ctx.bot.rotation_deg);
+        let ahead = ctx.bot.position + facing * bots.hold_clearance;
+        if ctx.mode == GameMode::Ctf
+            && facing.dot(to_waypoint) > 0.3
+            && grid.segment_clear(ctx.bot.position, ahead)
+            && !hazard_on_segment(
+                ctx.obstacles,
+                ctx.bot.position,
+                ahead,
+                ctx.tuning.tank_radius + bots.hazard_margin,
+            )
+        {
             return Input {
                 button: true,
                 press_seq: ctx.bot.last_press_seq,

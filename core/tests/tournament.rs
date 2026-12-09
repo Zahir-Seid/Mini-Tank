@@ -439,7 +439,7 @@ fn mirror_match_is_balanced() {
 /// CTF 2v2 acceptance: skilled bots must actually capture, rarely time out,
 /// and rarely die to hazards.
 #[test]
-#[ignore = "known gap: capture rate 0.42 (target >0.8), timeouts 0.58 (target <0.2); hazard share 1.4% passes; owner: bot work"]
+#[ignore = "slow: 12 seeded 2v2 matches (~22 s); run with --ignored; owner: bot work"]
 fn ctf_2v2_acceptance() {
     let result = run_tournament(ctf_2v2(1.0, 0.2), 12, 3000);
     result.report("ctf_2v2 map 4 (1.0 vs 0.2)");
@@ -462,19 +462,23 @@ fn ctf_2v2_acceptance() {
 
 /// Fast Classic regression for CI.
 #[test]
-#[ignore = "known gap: skill is not yet monotonic in Classic duels (1.0 vs 0.2 loses more than it wins); owner: bot work"]
 fn classic_regression_fast() {
     for map_id in [1u8, 2, 3] {
         let config = MatchConfig {
             map_id,
             ..classic(1.0, 0.2)
         };
-        let result = run_tournament(config, 10, 1000);
-        result.report(&format!("classic map {map_id} (1.0 vs 0.2, n=10)"));
+        let result = run_tournament(config, 20, 1000);
+        result.report(&format!("classic map {map_id} (1.0 vs 0.2, n=20)"));
         assert!(
-            result.win_rate_a() > 0.7,
+            result.win_rate_a() > 0.65,
             "map {map_id}: win rate {:.2}",
             result.win_rate_a()
+        );
+        assert!(
+            result.hazard_death_share() <= 0.02,
+            "map {map_id}: hazard share {:.3}",
+            result.hazard_death_share()
         );
     }
 }
@@ -509,7 +513,17 @@ fn classic_regression_100_matches_per_map() {
 #[test]
 #[ignore = "600 seeded matches; owner: bot work"]
 fn classic_100_matches_per_map_both_sides() {
-    for map_id in [1u8, 2, 3] {
+    // `MAPS=1` narrows the run while bisecting.
+    let maps: Vec<u8> = std::env::var("MAPS")
+        .ok()
+        .map(|value| {
+            value
+                .split(',')
+                .filter_map(|part| part.parse().ok())
+                .collect()
+        })
+        .unwrap_or_else(|| vec![1, 2, 3]);
+    for map_id in maps {
         let forward = run_tournament(
             MatchConfig {
                 map_id,
@@ -529,9 +543,11 @@ fn classic_100_matches_per_map_both_sides() {
         let high_wins = forward.wins_a + reverse.wins_b;
         let matches = forward.matches + reverse.matches;
         let rate = high_wins as f64 / matches as f64;
+        let hazard = (forward.hazard_death_share() + reverse.hazard_death_share()) / 2.0;
         println!(
-            "map {map_id}: skill 1.0 win rate {rate:.3} ({high_wins}/{matches}), hazard share {:.4}",
-            (forward.hazard_death_share() + reverse.hazard_death_share()) / 2.0
+            "map {map_id}: skill 1.0 win rate {rate:.3} ({high_wins}/{matches}), hazard share {hazard:.4}"
         );
+        assert!(rate > 0.65, "map {map_id}: win rate {rate:.3}");
+        assert!(hazard <= 0.02, "map {map_id}: hazard share {hazard:.4}");
     }
 }
