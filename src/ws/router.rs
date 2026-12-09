@@ -3,8 +3,22 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::AppState;
+use crate::error::AppError;
 
 use super::messages::{ClientMessage, ServerMessage};
+
+/// Map an application error to the numeric code carried in `ServerMessage::error`.
+pub(crate) fn ws_error_code(error: &AppError) -> u16 {
+    match error {
+        AppError::RoomNotFound(_) => 404,
+        AppError::RoomFull | AppError::PlayerAlreadyInRoom | AppError::InvalidState => 409,
+        AppError::Unauthorized => 403,
+        AppError::MissingAuth | AppError::TokenExpired | AppError::InvalidToken => 401,
+        AppError::RateLimited => 429,
+        AppError::ServerBusy => 503,
+        _ => 400,
+    }
+}
 
 /// Routes a parsed client message to the appropriate action.
 /// Returns an optional `ServerMessage` to send back immediately.
@@ -62,6 +76,10 @@ pub async fn route(
             let content: String = content.chars().take(200).collect();
             if let Err(error) = handle.chat(player_id, content).await {
                 warn!(error = %error, "Failed to send chat to room");
+                return Some(ServerMessage::error(
+                    ws_error_code(&error),
+                    error.to_string(),
+                ));
             }
             None
         }
@@ -76,6 +94,10 @@ pub async fn route(
             };
             if let Err(error) = handle.rematch(player_id).await {
                 warn!(error = %error, "Failed to send rematch vote");
+                return Some(ServerMessage::error(
+                    ws_error_code(&error),
+                    error.to_string(),
+                ));
             }
             None
         }
@@ -90,7 +112,10 @@ pub async fn route(
             };
             if let Err(error) = handle.start_room(player_id).await {
                 warn!(error = %error, "Failed to start room");
-                return Some(ServerMessage::error(400, error.to_string()));
+                return Some(ServerMessage::error(
+                    ws_error_code(&error),
+                    error.to_string(),
+                ));
             }
             None
         }

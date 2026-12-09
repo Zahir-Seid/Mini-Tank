@@ -96,3 +96,26 @@ async fn auth_body_limit_rejects_oversize_payloads() {
     let response = app.call(request).await.expect("response");
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
+
+#[tokio::test]
+async fn missing_bearer_token_is_unauthorized() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::Service;
+
+    let Some(state) = test_state().await else {
+        eprintln!("skipping: Redis unavailable");
+        return;
+    };
+    let mut app = crate::build_router(state);
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/matchmaking/join")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"mode":"classic_2"}"#))
+        .expect("request");
+
+    let response = app.call(request).await.expect("response");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}

@@ -21,6 +21,12 @@ pub enum AppError {
     #[error("Unauthorized")]
     Unauthorized,
 
+    #[error("Authentication required")]
+    MissingAuth,
+
+    #[error("Not allowed in the current state")]
+    InvalidState,
+
     // Room errors
     #[error("Room not found: {0}")]
     RoomNotFound(String),
@@ -90,6 +96,8 @@ impl IntoResponse for AppError {
             AppError::TokenExpired => StatusCode::UNAUTHORIZED,
             AppError::InvalidToken => StatusCode::UNAUTHORIZED,
             AppError::Unauthorized => StatusCode::FORBIDDEN,
+            AppError::MissingAuth => StatusCode::UNAUTHORIZED,
+            AppError::InvalidState => StatusCode::CONFLICT,
 
             AppError::RoomNotFound(_) => StatusCode::NOT_FOUND,
             AppError::RoomFull => StatusCode::CONFLICT,
@@ -114,7 +122,7 @@ impl IntoResponse for AppError {
         };
 
         let body = Json(ErrorResponse {
-            error: self.to_string(),
+            error: public_message(&self),
             code: status.as_u16(),
         });
 
@@ -122,5 +130,55 @@ impl IntoResponse for AppError {
     }
 }
 
+/// Client-facing text. Infrastructure details stay in the logs.
+fn public_message(error: &AppError) -> String {
+    match error {
+        AppError::Redis(detail) => {
+            tracing::error!(error = %detail, "Redis operation failed");
+            "Service temporarily unavailable".to_string()
+        }
+        AppError::Internal(detail) => {
+            tracing::error!(error = ?detail, "Internal server error");
+            "Internal server error".to_string()
+        }
+        AppError::Serialization(detail) => {
+            tracing::warn!(error = %detail, "Request serialization failed");
+            "Invalid request".to_string()
+        }
+        other => other.to_string(),
+    }
+}
+
 // Handy type alias — handlers return this
 pub type AppResult<T> = Result<T, AppError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn internal_details_are_logged_not_returned() {
+        let response =
+            AppError::Internal(anyhow::anyhow!("database password=hunter2")).into_response();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .expect("body");
+        let text = String::from_utf8_lossy(&body);
+        assert!(!text.contains("hunter2"), "leaked detail: {text}");
+        assert!(text.contains("Internal server error"));
+    }
+
+    #[test]
+    fn missing_auth_is_401_and_invalid_state_is_409() {
+        assert_eq!(
+            AppError::MissingAuth.into_response().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            AppError::InvalidState.into_response().status(),
+            StatusCode::CONFLICT
+        );
+    }
+}

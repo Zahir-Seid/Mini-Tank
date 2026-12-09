@@ -164,3 +164,40 @@ async fn message_flood_disconnects() {
 
     assert_eq!(closed, Ok(true), "a sustained flood must disconnect");
 }
+
+#[tokio::test]
+async fn missing_ticket_is_unauthorized() {
+    let Some(state) = test_state().await else {
+        eprintln!("skipping: Redis unavailable");
+        return;
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let app = crate::build_router(state.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    let request = format!(
+        "GET /ws HTTP/1.1\r\n\
+         Host: {addr}\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.expect("request");
+
+    let mut response = Vec::new();
+    let mut byte = [0u8; 1];
+    while !response.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).await.expect("response read");
+        response.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&response);
+    assert!(head.starts_with("HTTP/1.1 401"), "got {head}");
+}

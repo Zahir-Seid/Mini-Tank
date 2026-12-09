@@ -13,7 +13,7 @@ pub async fn require_auth(
     mut req: Request,
     next: Next,
 ) -> Result<Response, AppError> {
-    let token = extract_bearer_token(req.headers()).ok_or(AppError::Unauthorized)?;
+    let token = extract_bearer_token(req.headers()).ok_or(AppError::MissingAuth)?;
 
     let claims = state.jwt.validate(token)?;
 

@@ -16,7 +16,6 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::handlers::WsTicketData;
-use crate::error::AppError;
 use crate::limits::TokenBucket;
 use crate::matchmaking::queue::{MatchmakingQueue, PlayerState};
 use crate::room::handle::RoomHandle;
@@ -40,7 +39,8 @@ const WS_MAX_FRAME_BYTES: usize = 16 * 1024;
 #[derive(Debug, Deserialize)]
 pub struct WsQuery {
     /// Single-use ticket minted by `POST /auth/ws-ticket`.
-    pub ticket: String,
+    #[serde(default)]
+    pub ticket: Option<String>,
 }
 
 /// Redeem the one-time ticket. See `auth::handlers::redeem_ws_ticket`.
@@ -55,7 +55,11 @@ pub async fn ws_handler(
     Query(query): Query<WsQuery>,
     State(state): State<AppState>,
 ) -> impl IntoResponse {
-    match redeem_ticket(&state, &query.ticket).await {
+    let Some(ticket) = query.ticket.as_deref().filter(|ticket| !ticket.is_empty()) else {
+        return (axum::http::StatusCode::UNAUTHORIZED, "Missing ticket").into_response();
+    };
+
+    match redeem_ticket(&state, ticket).await {
         Some(ticket) => ws
             .max_message_size(WS_MAX_MESSAGE_BYTES)
             .max_frame_size(WS_MAX_FRAME_BYTES)
@@ -230,15 +234,6 @@ async fn attach_room(
     }
 }
 
-fn error_code(error: &AppError) -> u16 {
-    match error {
-        AppError::RoomNotFound(_) => 404,
-        AppError::RoomFull | AppError::PlayerAlreadyInRoom => 409,
-        AppError::Unauthorized => 403,
-        _ => 400,
-    }
-}
-
 /// Per-socket state threaded through one inbound message.
 struct InboundContext<'a> {
     player_id: Uuid,
@@ -311,7 +306,9 @@ async fn handle_inbound(text: &str, state: &AppState, ctx: &mut InboundContext<'
                 }
                 Err(error) => {
                     warn!(ctx.player_id = %ctx.player_id, error = %error, "Join room failed");
-                    let err = ServerMessage::error(error_code(&error), error.to_string()).to_json();
+                    let err =
+                        ServerMessage::error(router::ws_error_code(&error), error.to_string())
+                            .to_json();
                     let _ = ctx.sender.send(Message::Text(err.into())).await;
                 }
             }
@@ -334,7 +331,9 @@ async fn handle_inbound(text: &str, state: &AppState, ctx: &mut InboundContext<'
                     }
                 }
                 Err(error) => {
-                    let err = ServerMessage::error(error_code(&error), error.to_string()).to_json();
+                    let err =
+                        ServerMessage::error(router::ws_error_code(&error), error.to_string())
+                            .to_json();
                     let _ = ctx.sender.send(Message::Text(err.into())).await;
                 }
             }
