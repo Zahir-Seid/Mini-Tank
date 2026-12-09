@@ -872,7 +872,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "known gap: bots rarely line up shots (rounds are long and often drawn)"]
+    #[ignore = "known gap: bots rarely line up shots (rounds are long and often drawn); owner: bot work"]
     fn practice_bots_eventually_fire() {
         // Two bots in a real arena must shoot within a bounded number of ticks.
         let map = GameMap::by_id(1).expect("map");

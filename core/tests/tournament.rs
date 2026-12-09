@@ -439,7 +439,7 @@ fn mirror_match_is_balanced() {
 /// CTF 2v2 acceptance: skilled bots must actually capture, rarely time out,
 /// and rarely die to hazards.
 #[test]
-#[ignore = "known gap: capture rate 0.42 (target >0.8), timeouts 0.58 (target <0.2); hazard share 1.4% passes"]
+#[ignore = "known gap: capture rate 0.42 (target >0.8), timeouts 0.58 (target <0.2); hazard share 1.4% passes; owner: bot work"]
 fn ctf_2v2_acceptance() {
     let result = run_tournament(ctf_2v2(1.0, 0.2), 12, 3000);
     result.report("ctf_2v2 map 4 (1.0 vs 0.2)");
@@ -462,7 +462,7 @@ fn ctf_2v2_acceptance() {
 
 /// Fast Classic regression for CI.
 #[test]
-#[ignore = "known gap: skill is not yet monotonic in Classic duels (1.0 vs 0.2 loses more than it wins)"]
+#[ignore = "known gap: skill is not yet monotonic in Classic duels (1.0 vs 0.2 loses more than it wins); owner: bot work"]
 fn classic_regression_fast() {
     for map_id in [1u8, 2, 3] {
         let config = MatchConfig {
@@ -482,7 +482,7 @@ fn classic_regression_fast() {
 /// Long Classic regression: 100 seeded matches per map with a statistical
 /// margin. Run with `cargo test -p minitank-core --test tournament -- --ignored`.
 #[test]
-#[ignore = "300 seeded matches"]
+#[ignore = "300 seeded matches; owner: bot work"]
 fn classic_regression_100_matches_per_map() {
     for map_id in [1u8, 2, 3] {
         let config = MatchConfig {

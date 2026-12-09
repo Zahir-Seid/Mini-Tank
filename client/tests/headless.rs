@@ -282,7 +282,7 @@ fn two_clients_play_600_ticks() {
 /// matchmaking timeout starts a room, filling the empty seats with bots.
 /// Slow (~30 s timeout); run with `--ignored`.
 #[test]
-#[ignore = "waits for MATCHMAKING_TIMEOUT_SECS"]
+#[ignore = "waits for MATCHMAKING_TIMEOUT_SECS; owner: bot work"]
 fn single_client_times_out_into_a_bot_match() {
     if std::net::TcpStream::connect("127.0.0.1:3000").is_err() {
         eprintln!("skipping: no server on 127.0.0.1:3000");
