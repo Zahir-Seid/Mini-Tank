@@ -2,48 +2,13 @@
 //! `REDIS_URL` and is skipped when it is unreachable, like the matchmaking
 //! integration test.
 
-use std::sync::Arc;
-
 use axum::Extension;
 use axum::extract::State;
 use uuid::Uuid;
 
-use crate::AppState;
 use crate::auth::handlers::{redeem_ws_ticket, ws_ticket, ws_ticket_key};
-use crate::auth::jwt::{Claims, JwtService};
-use crate::config::Config;
-use crate::room::manager::RoomManager;
-use crate::ws::registry::ConnectionRegistry;
-
-async fn test_state() -> Option<AppState> {
-    let config = Arc::new(Config {
-        host: "127.0.0.1".into(),
-        port: 0,
-        jwt_secret: "test-secret".into(),
-        jwt_expiry_hours: 1,
-        redis_url: std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".into()),
-        tick_rate_hz: 30,
-        countdown_secs: 5,
-        max_players_classic_2: 2,
-        max_players_classic_3: 3,
-        max_players_classic_4: 4,
-        max_players_ctf_2v2: 4,
-        max_players_ctf_3v3: 6,
-        reconnect_window_secs: 5,
-        matchmaking_timeout_secs: 30,
-    });
-
-    let client = redis::Client::open(config.redis_url.clone()).ok()?;
-    let redis = redis::aio::ConnectionManager::new(client).await.ok()?;
-
-    Some(AppState {
-        config: config.clone(),
-        redis,
-        room_manager: RoomManager::new(),
-        jwt: Arc::new(JwtService::new(&config)),
-        connections: ConnectionRegistry::new(),
-    })
-}
+use crate::auth::jwt::Claims;
+use crate::test_support::test_state;
 
 #[tokio::test]
 async fn ws_ticket_is_single_use_and_short_lived() {
@@ -85,4 +50,49 @@ async fn ws_ticket_is_single_use_and_short_lived() {
             .is_none(),
         "a ticket must only be usable once"
     );
+}
+
+#[test]
+fn usernames_are_bounded_and_charset_limited() {
+    use crate::auth::handlers::validate_username;
+
+    for valid in ["abc", "Player_1", "a-b-c", &"x".repeat(20)] {
+        assert!(validate_username(valid), "{valid:?} should be valid");
+    }
+    for invalid in [
+        "",
+        "ab",
+        &"x".repeat(21),
+        "space name",
+        "héllo",
+        "semi;colon",
+    ] {
+        assert!(!validate_username(invalid), "{invalid:?} should be invalid");
+    }
+}
+
+#[tokio::test]
+async fn auth_body_limit_rejects_oversize_payloads() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::Service;
+
+    let Some(state) = test_state().await else {
+        eprintln!("skipping: Redis unavailable");
+        return;
+    };
+    let mut app = crate::build_router(state);
+
+    // The auth router caps bodies at 16 KiB.
+    let username = "x".repeat(20 * 1024);
+    let body = format!(r#"{{"username":"{username}","password":"x"}}"#);
+    let request = Request::builder()
+        .method("POST")
+        .uri("/auth/register")
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .expect("request");
+
+    let response = app.call(request).await.expect("response");
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }

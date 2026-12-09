@@ -6,7 +6,7 @@ pub mod middleware;
 mod tests;
 
 use crate::AppState;
-use axum::{Router, routing::post};
+use axum::{Router, extract::DefaultBodyLimit, routing::post};
 
 pub fn routes(state: AppState) -> Router<AppState> {
     // Minting a WS ticket needs the caller's identity, so it sits behind the
@@ -22,5 +22,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/register", post(handlers::register))
         .route("/login", post(handlers::login))
         .merge(protected)
+        // Auth payloads are tiny; reject anything larger than 16 KiB.
+        .layer(DefaultBodyLimit::max(16 * 1024))
         .with_state(state)
 }

@@ -1,4 +1,6 @@
-use axum::{Extension, Json, extract::State};
+use std::net::SocketAddr;
+
+use axum::{Extension, Json, extract::State, http::HeaderMap};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -6,6 +8,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::jwt::Claims;
 use crate::error::{AppError, AppResult};
+use crate::limits::{ClientAddr, RateLimiter, client_ip};
 
 // -------------------------------------------------------
 // Request / Response types
@@ -33,6 +36,29 @@ pub struct AuthResponse {
 // -------------------------------------------------------
 // Handlers
 // -------------------------------------------------------
+
+/// Usernames are 3-20 characters: ASCII letters, digits, `_` and `-`.
+pub fn validate_username(username: &str) -> bool {
+    let length = username.chars().count();
+    (3..=20).contains(&length)
+        && username
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// 10 auth requests per minute per client IP.
+async fn enforce_auth_rate_limit(
+    state: &AppState,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+) -> AppResult<()> {
+    let ip = client_ip(headers, peer, state.config.trusted_proxy);
+    let mut limiter = RateLimiter::new(state.redis.clone());
+    if !limiter.hit(&format!("auth:{ip}"), 10, 60).await? {
+        return Err(AppError::RateLimited);
+    }
+    Ok(())
+}
 
 /// Phase-1 identity: stable per username until Postgres lands.
 ///
@@ -65,11 +91,18 @@ fn dev_player_id(username: &str) -> Uuid {
 )]
 pub async fn register(
     State(state): State<AppState>,
+    headers: HeaderMap,
+    client: ClientAddr,
     Json(body): Json<RegisterRequest>,
 ) -> AppResult<Json<AuthResponse>> {
-    // Phase 1: no DB — generate a UUID per username deterministically for dev
+    enforce_auth_rate_limit(&state, &headers, client.0).await?;
+
+    // Phase 1: no DB yet
     // Real implementation will check DB for existing username
-    if body.username.trim().is_empty() || body.password.trim().is_empty() {
+    if !validate_username(&body.username) {
+        return Err(AppError::InvalidUsername);
+    }
+    if body.password.trim().is_empty() {
         return Err(AppError::InvalidCredentials);
     }
 
@@ -96,11 +129,18 @@ pub async fn register(
 )]
 pub async fn login(
     State(state): State<AppState>,
+    headers: HeaderMap,
+    client: ClientAddr,
     Json(body): Json<LoginRequest>,
 ) -> AppResult<Json<AuthResponse>> {
-    // Phase 1: no DB — accept any non-empty credentials, return JWT
+    enforce_auth_rate_limit(&state, &headers, client.0).await?;
+
+    // Phase 1: no DB
     // Real implementation will verify password hash from DB
-    if body.username.trim().is_empty() || body.password.trim().is_empty() {
+    if !validate_username(&body.username) {
+        return Err(AppError::InvalidUsername);
+    }
+    if body.password.trim().is_empty() {
         return Err(AppError::InvalidCredentials);
     }
 
