@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -38,6 +38,38 @@ fn message_type(json: &str) -> String {
                 .map(str::to_string)
         })
         .unwrap_or_default()
+}
+
+/// Wait for a snapshot whose tank for `player_id` satisfies `predicate`.
+async fn wait_for_tank(
+    snapshots: &mut broadcast::Receiver<String>,
+    player_id: Uuid,
+    predicate: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let target = player_id.to_string();
+    for _ in 0..180 {
+        let json = tokio::time::timeout(Duration::from_secs(2), snapshots.recv())
+            .await
+            .expect("snapshot within 2s")
+            .expect("broadcast open");
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else {
+            continue;
+        };
+        if value.get("type").and_then(|t| t.as_str()) != Some("snapshot") {
+            continue;
+        }
+        let Some(tanks) = value.pointer("/snapshot/tanks").and_then(|t| t.as_array()) else {
+            continue;
+        };
+        if let Some(tank) = tanks
+            .iter()
+            .find(|t| t.get("id").and_then(|id| id.as_str()) == Some(target.as_str()))
+            && predicate(tank)
+        {
+            return tank.clone();
+        }
+    }
+    panic!("no matching tank snapshot for {player_id}");
 }
 
 #[tokio::test]
@@ -280,4 +312,174 @@ async fn invite_codes_are_eight_unambiguous_chars() {
         let _ = handle.shutdown().await;
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+#[tokio::test]
+async fn stale_disconnect_after_reconnect_is_ignored() {
+    let Some(state) = test_state().await else {
+        eprintln!("skipping: Redis unavailable");
+        return;
+    };
+
+    let host = Uuid::new_v4();
+    let guest = Uuid::new_v4();
+    let (room_id, _code) = service::create_private_room(&state, host, "host", "classic_2", 1)
+        .await
+        .expect("private room created");
+    let handle = state.room_manager.get(room_id).await.expect("room handle");
+    handle
+        .join_invited(guest, "guest".to_string())
+        .await
+        .expect("guest seated");
+
+    // Socket 10 is the newest; a disconnect and a join from socket 3 are stale.
+    handle.reconnect(guest, 10).await.expect("reconnect");
+    handle
+        .disconnect(guest, 3)
+        .await
+        .expect("stale disconnect is a no-op");
+    assert!(
+        matches!(
+            handle.join_connection(guest, "guest".to_string(), 3).await,
+            Err(AppError::Unauthorized)
+        ),
+        "a stale socket must not attach"
+    );
+
+    // Give the actor time to apply the (ignored) disconnect.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let mut snapshots = handle.subscribe();
+    let tank = wait_for_tank(&mut snapshots, guest, |tank| {
+        tank.get("disconnected").and_then(|v| v.as_bool()) == Some(false)
+    })
+    .await;
+    assert_eq!(tank["bot"], false);
+
+    // The newest socket's disconnect is honored.
+    handle
+        .disconnect(guest, 10)
+        .await
+        .expect("current disconnect");
+    wait_for_tank(&mut snapshots, guest, |tank| {
+        tank.get("disconnected").and_then(|v| v.as_bool()) == Some(true)
+    })
+    .await;
+
+    let _ = handle.shutdown().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+#[tokio::test]
+async fn stalled_client_does_not_block_cleanup() {
+    let Some(state) = test_state().await else {
+        eprintln!("skipping: Redis unavailable");
+        return;
+    };
+
+    let host = Uuid::new_v4();
+    let (room_id, _code) = service::create_private_room(&state, host, "host", "classic_2", 1)
+        .await
+        .expect("private room created");
+    let handle = state.room_manager.get(room_id).await.expect("room handle");
+
+    // A client that never reads: its one-slot outbound queue is already full.
+    let (stalled_tx, _stalled_rx) = mpsc::channel(1);
+    stalled_tx
+        .try_send(Outbound::Json(r#"{"type":"match_found"}"#.into()))
+        .expect("fill the stalled queue");
+    state.connections.register(host, 999, stalled_tx).await;
+
+    tokio::time::timeout(Duration::from_secs(2), handle.shutdown())
+        .await
+        .expect("shutdown must not wait for a client")
+        .expect("shutdown sent");
+
+    let mut queue = MatchmakingQueue::new(state.redis.clone());
+    let mut released = false;
+    for _ in 0..100 {
+        if queue
+            .get_player_state(host)
+            .await
+            .expect("player state")
+            .is_none()
+        {
+            released = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    assert!(released, "cleanup must release the state key");
+    assert!(!state.room_manager.exists(room_id).await);
+    assert!(!state.connections.is_connected(host).await);
+}
+
+#[tokio::test]
+async fn unclaimed_reserved_seats_release_their_state_keys() {
+    let Some(state) = test_state().await else {
+        eprintln!("skipping: Redis unavailable");
+        return;
+    };
+
+    let _queue_guard = QUEUE_LOCK.lock().await;
+    let mode = "classic_2";
+    clear_queue(&state, mode).await;
+
+    let alice = Uuid::new_v4();
+    let bob = Uuid::new_v4();
+    let first = service::join_queue(&state, alice, "alice", mode)
+        .await
+        .expect("alice queues");
+    assert!(first.match_found.is_none());
+
+    let formed = service::join_queue(&state, bob, "bob", mode)
+        .await
+        .expect("bob queues")
+        .match_found
+        .expect("match formed");
+
+    let mut queue = MatchmakingQueue::new(state.redis.clone());
+    let room_state = PlayerState::in_room(formed.room_id);
+    for player in [alice, bob] {
+        assert_eq!(
+            queue
+                .get_player_state(player)
+                .await
+                .expect("state")
+                .as_deref(),
+            Some(room_state.as_str()),
+            "seat reservation must be recorded"
+        );
+    }
+
+    // Neither player claims a seat; cleanup still releases both keys.
+    let handle = state
+        .room_manager
+        .get(formed.room_id)
+        .await
+        .expect("room handle");
+    handle.shutdown().await.expect("shutdown sent");
+
+    for _ in 0..100 {
+        let alice_state = queue.get_player_state(alice).await.expect("state");
+        let bob_state = queue.get_player_state(bob).await.expect("state");
+        if alice_state.is_none() && bob_state.is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    assert!(
+        queue
+            .get_player_state(alice)
+            .await
+            .expect("state")
+            .is_none(),
+        "unclaimed seat must not leak the key"
+    );
+    assert!(
+        queue.get_player_state(bob).await.expect("state").is_none(),
+        "unclaimed seat must not leak the key"
+    );
+    clear_queue(&state, mode).await;
 }
