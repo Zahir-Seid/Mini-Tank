@@ -92,8 +92,14 @@ struct ApiDoc;
 // ------------------------------------------------------------
 fn build_router(state: AppState) -> Router {
     // CORS is an explicit allowlist: an empty list means same-origin only.
+    // Headers are listed explicitly: a wildcard does not cover Authorization,
+    // which the WS-ticket request sends (Firefox rejects it).
     let cors = if state.config.cors_origins.is_empty() {
-        CorsLayer::new().allow_methods(Any).allow_headers(Any)
+        CorsLayer::new().allow_methods(Any).allow_headers([
+            axum::http::header::AUTHORIZATION,
+            axum::http::header::CONTENT_TYPE,
+            axum::http::header::ACCEPT,
+        ])
     } else {
         let origins: Vec<HeaderValue> = state
             .config
@@ -110,7 +116,11 @@ fn build_router(state: AppState) -> Router {
         CorsLayer::new()
             .allow_origin(AllowOrigin::list(origins))
             .allow_methods(Any)
-            .allow_headers(Any)
+            .allow_headers([
+                axum::http::header::AUTHORIZATION,
+                axum::http::header::CONTENT_TYPE,
+                axum::http::header::ACCEPT,
+            ])
     };
 
     // Protected routes — require valid JWT. Layer the nested router before
@@ -255,6 +265,18 @@ mod tests {
                 .get("access-control-allow-origin")
                 .and_then(|value| value.to_str().ok()),
             Some("https://game.example")
+        );
+        // A wildcard does not cover Authorization (sent by the WS-ticket
+        // request), so the header must be listed explicitly.
+        let allow_headers = response
+            .headers()
+            .get("access-control-allow-headers")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        assert!(
+            allow_headers.contains("authorization"),
+            "Authorization must be an explicit CORS allow-header, got {allow_headers:?}"
         );
     }
 
