@@ -8,10 +8,12 @@ use crate::game::snapshot::RoomStateDto;
 #[derive(Debug)]
 pub enum RoomCommand {
     /// Attach a player to a seat. The reply tells the gateway whether the
-    /// socket may attach to the room's snapshot stream.
+    /// socket may attach to the room's snapshot stream. `via_invite` marks a
+    /// join already authorized by an invite code (private rooms).
     Join {
         player_id: Uuid,
         username: String,
+        via_invite: bool,
         reply: oneshot::Sender<Result<(), AppError>>,
     },
     /// Seat a server-controlled tank (timeout filler / host start).

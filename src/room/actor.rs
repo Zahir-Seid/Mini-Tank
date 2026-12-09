@@ -149,8 +149,9 @@ impl RoomActor {
             RoomCommand::Join {
                 player_id,
                 username,
+                via_invite,
                 reply,
-            } => self.handle_join(player_id, username, reply),
+            } => self.handle_join(player_id, username, via_invite, reply),
             RoomCommand::StartRoom { player_id } => self.handle_start_room(player_id),
             RoomCommand::Input {
                 player_id,
@@ -176,6 +177,7 @@ impl RoomActor {
         &mut self,
         player_id: Uuid,
         username: String,
+        via_invite: bool,
         reply: oneshot::Sender<Result<(), AppError>>,
     ) {
         if self.state.get_player_mut(player_id).is_some() {
@@ -184,15 +186,20 @@ impl RoomActor {
             return;
         }
 
-        let reserved = self.reservations.claim(player_id);
-        // Matchmaking rooms only accept the players whose seats they reserved.
-        // Private rooms are joined through their invite code.
-        if self.config.invite_code.is_none() && self.config.host_id.is_none() && !reserved {
-            let _ = reply.send(Err(AppError::Unauthorized));
-            return;
-        }
+        // Capacity is checked before the claim so a rejected join does not
+        // consume the player's reservation.
         if self.state.players.len() >= self.config.max_players {
             let _ = reply.send(Err(AppError::RoomFull));
+            return;
+        }
+
+        let reserved = self.reservations.claim(player_id);
+        // A new player needs a reservation (matchmaking), a validated invite
+        // (join_private_room) or to be the private-room host. `join_room` by
+        // UUID alone is only for existing seats and reserved players.
+        let is_host = self.config.host_id == Some(player_id);
+        if !reserved && !via_invite && !is_host {
+            let _ = reply.send(Err(AppError::Unauthorized));
             return;
         }
 
@@ -557,8 +564,13 @@ impl RoomActor {
         }
 
         let mut queue = crate::matchmaking::queue::MatchmakingQueue::new(self.redis.clone());
+        let room_state = crate::matchmaking::queue::PlayerState::in_room(self.config.room_id);
         for player in &self.state.players {
-            let _ = queue.clear_player_room(player.id).await;
+            let _ = queue.release_player_state(player.id, &room_state).await;
+        }
+        // Reserved players who never claimed a seat still hold the state key.
+        for player_id in &self.config.reserved {
+            let _ = queue.release_player_state(*player_id, &room_state).await;
         }
 
         let mut redis = self.redis.clone();

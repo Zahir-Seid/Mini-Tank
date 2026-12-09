@@ -19,9 +19,47 @@ fn names_key(mode: &str) -> String {
     format!("matchmaking:{}:names", mode)
 }
 
-fn player_room_key(player_id: Uuid) -> String {
-    format!("player:{}:room", player_id)
+fn player_state_key(player_id: Uuid) -> String {
+    format!("player:{}:state", player_id)
 }
+
+/// One key per player: either queued in a mode or seated in a room.
+pub const PLAYER_STATE_TTL_SECS: u64 = 3600;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlayerState {
+    Queued(String),
+    Room(Uuid),
+}
+
+impl PlayerState {
+    pub fn parse(value: &str) -> Option<Self> {
+        if let Some(mode) = value.strip_prefix("queued:") {
+            Some(PlayerState::Queued(mode.to_string()))
+        } else {
+            value
+                .strip_prefix("room:")
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .map(PlayerState::Room)
+        }
+    }
+
+    pub fn queued(mode: &str) -> String {
+        format!("queued:{mode}")
+    }
+
+    pub fn in_room(room_id: Uuid) -> String {
+        format!("room:{room_id}")
+    }
+}
+
+/// Delete the key only when it still holds `expected` (compare-and-delete).
+const RELEASE_STATE_SCRIPT: &str = r#"
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+end
+return 0
+"#;
 
 fn room_players_key(room_id: Uuid) -> String {
     format!("room:{}:players", room_id)
@@ -229,37 +267,61 @@ impl MatchmakingQueue {
         Ok(())
     }
 
-    /// Record which room a player is in.
-    pub async fn set_player_room(&mut self, player_id: Uuid, room_id: Uuid) -> AppResult<()> {
-        redis::cmd("SET")
-            .arg(player_room_key(player_id))
-            .arg(room_id.to_string())
+    /// Current one-key player state (`queued:<mode>` or `room:<id>`).
+    pub async fn get_player_state(&mut self, player_id: Uuid) -> AppResult<Option<String>> {
+        redis::cmd("GET")
+            .arg(player_state_key(player_id))
+            .query_async(&mut self.redis)
+            .await
+            .map_err(AppError::Redis)
+    }
+
+    /// Acquire the player state key if it is free (`SET NX EX`).
+    pub async fn try_acquire_player_state(
+        &mut self,
+        player_id: Uuid,
+        value: &str,
+    ) -> AppResult<bool> {
+        let result: Option<String> = redis::cmd("SET")
+            .arg(player_state_key(player_id))
+            .arg(value)
+            .arg("NX")
             .arg("EX")
-            .arg(3600u64)
+            .arg(PLAYER_STATE_TTL_SECS)
+            .query_async(&mut self.redis)
+            .await
+            .map_err(AppError::Redis)?;
+        Ok(result.is_some())
+    }
+
+    /// Overwrite the player state (match formation, queued -> room).
+    pub async fn set_player_state(&mut self, player_id: Uuid, value: &str) -> AppResult<()> {
+        redis::cmd("SET")
+            .arg(player_state_key(player_id))
+            .arg(value)
+            .arg("EX")
+            .arg(PLAYER_STATE_TTL_SECS)
             .query_async::<String>(&mut self.redis)
             .await
             .map_err(AppError::Redis)?;
         Ok(())
     }
 
-    /// Get which room a player is in.
-    pub async fn get_player_room(&mut self, player_id: Uuid) -> AppResult<Option<Uuid>> {
-        let result: Option<String> = redis::cmd("GET")
-            .arg(player_room_key(player_id))
+    /// Release the key only if it still holds `expected`.
+    pub async fn release_player_state(
+        &mut self,
+        player_id: Uuid,
+        expected: &str,
+    ) -> AppResult<bool> {
+        let removed: i64 = redis::cmd("EVAL")
+            .arg(RELEASE_STATE_SCRIPT)
+            .arg(1)
+            .arg(player_state_key(player_id))
+            .arg(expected)
             .query_async(&mut self.redis)
             .await
             .map_err(AppError::Redis)?;
-        Ok(result.and_then(|value| Uuid::parse_str(&value).ok()))
-    }
-
-    /// Clear player room mapping on game end.
-    pub async fn clear_player_room(&mut self, player_id: Uuid) -> AppResult<()> {
-        redis::cmd("DEL")
-            .arg(player_room_key(player_id))
-            .query_async::<i64>(&mut self.redis)
-            .await
-            .map_err(AppError::Redis)?;
-        Ok(())
+        Ok(removed > 0)
     }
 
     /// Track the room roster in Redis for cleanup/debugging.

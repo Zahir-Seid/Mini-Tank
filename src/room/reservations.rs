@@ -76,7 +76,11 @@ impl Reservations {
         for reservation in &mut self.entries {
             reservation.ticks_remaining = reservation.ticks_remaining.saturating_sub(1);
         }
-        if self.entries.iter().all(|reservation| reservation.ticks_remaining == 0) {
+        if self
+            .entries
+            .iter()
+            .all(|reservation| reservation.ticks_remaining == 0)
+        {
             let expired = self
                 .entries
                 .drain(..)
@@ -113,10 +117,7 @@ mod tests {
         let mut reservations = Reservations::new(&[a, b], 2);
 
         assert_eq!(reservations.tick(), ReservationTick::Pending);
-        assert_eq!(
-            reservations.tick(),
-            ReservationTick::Expired(vec![a, b])
-        );
+        assert_eq!(reservations.tick(), ReservationTick::Expired(vec![a, b]));
         assert!(reservations.is_empty());
         assert_eq!(reservations.tick(), ReservationTick::Idle);
     }

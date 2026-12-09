@@ -1,4 +1,5 @@
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use axum::{
     extract::{
@@ -16,7 +17,8 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::auth::handlers::WsTicketData;
 use crate::error::AppError;
-use crate::matchmaking::queue::MatchmakingQueue;
+use crate::limits::TokenBucket;
+use crate::matchmaking::queue::{MatchmakingQueue, PlayerState};
 use crate::room::handle::RoomHandle;
 
 use super::messages::{ClientMessage, InboundEnvelope, PROTOCOL_VERSION, ServerMessage};
@@ -25,6 +27,15 @@ use super::router;
 
 /// Monotonic id for one WebSocket connection. Never enters the simulation.
 static NEXT_CONN_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Inbound message rate: 60 per second with a small burst.
+const WS_MESSAGE_RATE_PER_SEC: f64 = 60.0;
+const WS_MESSAGE_BURST: f64 = 20.0;
+/// Consecutive over-limit messages before the connection is closed.
+const WS_OVERFLOW_DISCONNECT: u32 = 10;
+/// Largest accepted WebSocket message / frame.
+const WS_MAX_MESSAGE_BYTES: usize = 64 * 1024;
+const WS_MAX_FRAME_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Deserialize)]
 pub struct WsQuery {
@@ -45,9 +56,12 @@ pub async fn ws_handler(
     State(state): State<AppState>,
 ) -> impl IntoResponse {
     match redeem_ticket(&state, &query.ticket).await {
-        Some(ticket) => ws.on_upgrade(move |socket| {
-            handle_socket(socket, state, ticket.player_id, ticket.username)
-        }),
+        Some(ticket) => ws
+            .max_message_size(WS_MAX_MESSAGE_BYTES)
+            .max_frame_size(WS_MAX_FRAME_BYTES)
+            .on_upgrade(move |socket| {
+                handle_socket(socket, state, ticket.player_id, ticket.username)
+            }),
         None => (
             axum::http::StatusCode::UNAUTHORIZED,
             "Invalid or expired ticket",
@@ -75,9 +89,10 @@ async fn handle_socket(socket: WebSocket, state: AppState, player_id: Uuid, user
     info!(player_id = %player_id, conn_id, "WebSocket connection established");
 
     // If this player already belongs to a room, re-attach them.
-    if let Ok(Some(room_id)) = MatchmakingQueue::new(state.redis.clone())
-        .get_player_room(player_id)
+    if let Ok(Some(value)) = MatchmakingQueue::new(state.redis.clone())
+        .get_player_state(player_id)
         .await
+        && let Some(PlayerState::Room(room_id)) = PlayerState::parse(&value)
         && let Ok(handle) = state.room_manager.get(room_id).await
         && attach_room(&mut sender, &handle, &mut current_room_id, &mut snapshot_rx).await
     {
@@ -86,12 +101,26 @@ async fn handle_socket(socket: WebSocket, state: AppState, player_id: Uuid, user
         info!(player_id = %player_id, room_id = %room_id, "Reconnected to room");
     }
 
+    let mut bucket = TokenBucket::new(WS_MESSAGE_RATE_PER_SEC, WS_MESSAGE_BURST);
+    let mut overflow = 0u32;
+
     loop {
         tokio::select! {
             // Inbound: client → server
             msg = receiver.next() => {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
+                        if !bucket.try_acquire(Instant::now()) {
+                            overflow += 1;
+                            if overflow >= WS_OVERFLOW_DISCONNECT {
+                                let err = ServerMessage::error(429, "rate limit exceeded").to_json();
+                                let _ = sender.send(Message::Text(err.into())).await;
+                                warn!(player_id = %player_id, "WebSocket rate limit exceeded");
+                                break;
+                            }
+                            continue;
+                        }
+                        overflow = 0;
                         handle_inbound(
                             &text,
                             &state,
@@ -241,17 +270,20 @@ async fn handle_inbound(
 
             // A player attached to another live room must leave it first.
             let mut queue = MatchmakingQueue::new(state.redis.clone());
-            match queue.get_player_room(player_id).await {
-                Ok(Some(existing)) if existing != room_id => {
-                    if state.room_manager.exists(existing).await {
-                        let err = ServerMessage::error(409, "Already in a room").to_json();
-                        let _ = sender.send(Message::Text(err.into())).await;
-                        return;
+            match queue.get_player_state(player_id).await {
+                Ok(Some(value)) => match PlayerState::parse(&value) {
+                    Some(PlayerState::Room(existing)) if existing != room_id => {
+                        if state.room_manager.exists(existing).await {
+                            let err = ServerMessage::error(409, "Already in a room").to_json();
+                            let _ = sender.send(Message::Text(err.into())).await;
+                            return;
+                        }
+                        // Stale state: the room is gone, clear it and continue.
+                        let _ = queue.release_player_state(player_id, &value).await;
                     }
-                    // Stale key: the room is gone, clear it and continue.
-                    let _ = queue.clear_player_room(player_id).await;
-                }
-                Ok(_) => {}
+                    _ => {}
+                },
+                Ok(None) => {}
                 Err(error) => warn!(player_id = %player_id, error = %error, "Room lookup failed"),
             }
 
@@ -315,9 +347,13 @@ async fn handle_inbound(
 }
 
 async fn handle_disconnect(state: &AppState, player_id: Uuid, room_id: Option<Uuid>) {
-    if let Some(room_id) = room_id
-        && let Ok(handle) = state.room_manager.get(room_id).await
-    {
-        let _ = handle.disconnect(player_id).await;
+    if let Some(room_id) = room_id {
+        if let Ok(handle) = state.room_manager.get(room_id).await {
+            let _ = handle.disconnect(player_id).await;
+        }
+    } else {
+        // Not in a room: a queued player leaves the queue when their socket
+        // closes, so a later match does not reserve a seat for a ghost.
+        let _ = crate::matchmaking::service::leave_all_queues(state, player_id).await;
     }
 }

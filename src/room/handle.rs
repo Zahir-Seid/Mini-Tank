@@ -42,10 +42,25 @@ impl RoomHandle {
     /// Attach a player to the room. Fails when the room is full, the player is
     /// not invited, or the actor is gone.
     pub async fn join(&self, player_id: Uuid, username: String) -> AppResult<()> {
+        self.join_with(player_id, username, false).await
+    }
+
+    /// Attach a player whose invite code was already validated.
+    pub async fn join_invited(&self, player_id: Uuid, username: String) -> AppResult<()> {
+        self.join_with(player_id, username, true).await
+    }
+
+    async fn join_with(
+        &self,
+        player_id: Uuid,
+        username: String,
+        via_invite: bool,
+    ) -> AppResult<()> {
         let (reply, rx) = oneshot::channel();
         self.send(RoomCommand::Join {
             player_id,
             username,
+            via_invite,
             reply,
         })
         .await?;
