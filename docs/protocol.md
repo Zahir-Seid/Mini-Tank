@@ -88,7 +88,10 @@ Remove this player from every mode queue.
 ### `create_private_room`
 
 Create a private room. The host is seated immediately. The server replies with
-`room_created` containing the invite code.
+`room_created` containing the invite code, and then attaches the socket and
+sends `room_state` (the same sequence a guest gets from `join_private_room`).
+Over HTTP there is no socket to attach, so `POST /matchmaking/private` returns
+only `{room_id, invite_code}` and the client must connect and send `join_room`.
 
 ```json
 { "v": 2, "type": "create_private_room", "mode": "ctf_2v2", "map_id": 4 }
@@ -241,6 +244,10 @@ Dynamic data only. It never repeats the map or tuning.
 
 `{ "round_wins": [u32;4], "captures": [Red, Blue], "ctf_ticks": u32 }`
 
+`round_wins` is indexed by colour slot (Classic) and is unused in CTF, where
+team results live in `captures`. The array length follows the configured
+colour-slot count.
+
 #### `snapshot.events[]`
 
 FX-only events produced by the tick that generated this snapshot. They never
@@ -392,16 +399,22 @@ waiting group is started and the remaining slots are filled with bots.
 ## 7. Reconnect flow
 
 1. The socket closes → server sends `player_left` and starts the grace timer.
-2. The tank keeps its slot, color, team and score. A disconnected tank counts
-   as alive for the whole grace window: it can still be shot, it respawns if it
-   dies, and resetting the round does not clear its disconnected state (only a
-   reconnect does).
-3. On reconnect with a valid ticket (minted from the JWT), the server looks up
-   `player:{id}:state`. If it points at a live room, the server re-attaches the
-   socket, sends `room_state` then `player_reconnect`, and the tank is
-   human-controlled again.
-4. If the grace timer expires first, the tank becomes bot-controlled (still
-   alive) and the player keeps their slot.
+2. The tank keeps its slot, color, team and score. A disconnected tank stays in
+   play for the whole grace window and can still be shot. If it dies, CTF
+   respawns it on the normal timer but Classic does not: a dead Classic tank
+   stays a wreck. Resetting the round does not clear the disconnected state;
+   only a reconnect does.
+3. Reconnect with a valid ticket (minted from the JWT). The server looks up
+   `player:{id}:state` on connect: if it points at a live room, the server
+   re-attaches the socket by itself and sends `room_state` then
+   `player_reconnect`. The client must **not** send `join_room` after a plain
+   reconnect; doing so attaches a second time and produces a duplicate
+   `room_state`.
+4. If the grace timer expires first, the tank becomes bot-controlled and the
+   player keeps their slot.
+5. Rooms are in-memory and ephemeral: a server restart loses them. A
+   `join_room` for a room that no longer exists returns `404 Room not found`;
+   the client should show a notice and go Home.
 
 ## 8. Operations notes
 
