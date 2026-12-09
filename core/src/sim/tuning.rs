@@ -110,6 +110,11 @@ pub struct BotTuning {
     pub evade_base_chance: f32,
     /// Extra evade chance at skill 1.
     pub evade_skill_chance: f32,
+    /// Clearance kept between the tank and a hazard when thrusting.
+    pub hazard_margin: f32,
+    /// Only face an enemy for combat within this distance; farther away the
+    /// navigation target wins.
+    pub fight_range: f32,
 }
 
 impl Default for BotTuning {
@@ -136,6 +141,8 @@ impl Default for BotTuning {
             press_skill_bonus: 0.3,
             evade_base_chance: 0.25,
             evade_skill_chance: 0.75,
+            hazard_margin: 0.0,
+            fight_range: 320.0,
         }
     }
 }
