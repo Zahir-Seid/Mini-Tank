@@ -2244,6 +2244,51 @@ mod tests {
     }
 
     #[test]
+    fn classic_disconnected_tank_stays_a_wreck_after_bot_takeover() {
+        let mut state = test_state(2);
+        state.players[0].status = PlayerStatus::Disconnected;
+        // The reconnect grace window expired: a bot now drives the tank.
+        state.players[0].controller = Controller::Bot;
+
+        state.kill_player(0, None);
+
+        assert!(
+            matches!(
+                state.players[0].status,
+                PlayerStatus::Dead {
+                    respawn_ticks: None
+                }
+            ),
+            "Classic never schedules a respawn"
+        );
+
+        for _ in 0..(state.tuning.ctf_respawn_ticks + 10) {
+            state.tick_timers();
+        }
+        assert!(!state.players[0].is_alive());
+        assert!(
+            state.players[0].is_wreck(),
+            "a dead Classic tank stays a wreck: one-hit-kill keeps holding"
+        );
+    }
+
+    #[test]
+    fn ctf_disconnected_tank_respawns_on_schedule() {
+        let mut state = ctf_state(2);
+        state.players[0].status = PlayerStatus::Disconnected;
+        state.kill_player(0, None);
+
+        for _ in 0..state.tuning.ctf_respawn_ticks {
+            state.tick_timers();
+        }
+
+        assert!(
+            state.players[0].is_alive(),
+            "CTF respawns dead tanks after ctf_respawn_ticks"
+        );
+    }
+
+    #[test]
     fn state_hash_covers_map_tuning_and_entity_counter() {
         let base = ctf_state(2).state_hash();
 
