@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::error::AppError;
+use crate::matchmaking::service;
 
 use minitank_core::protocol::messages::{ClientMessage, ServerMessage};
 
@@ -135,16 +136,20 @@ pub async fn route(
         }
 
         ClientMessage::CreatePrivateRoom { mode, map_id } => {
-            match crate::matchmaking::service::create_private_room(
-                state, player_id, username, &mode, map_id,
-            )
-            .await
-            {
+            // Creating a room means leaving the current one first, so a
+            // restart cannot get stuck on a leftover assignment.
+            if let Some(room_id) = room_id {
+                service::leave_room(state, player_id, room_id).await;
+            }
+            match service::create_private_room(state, player_id, username, &mode, map_id).await {
                 Ok((room_id, invite_code)) => Some(ServerMessage::RoomCreated {
                     room_id,
                     invite_code,
                 }),
-                Err(error) => Some(ServerMessage::error(400, error.to_string())),
+                Err(error) => Some(ServerMessage::error(
+                    ws_error_code(&error),
+                    error.to_string(),
+                )),
             }
         }
 

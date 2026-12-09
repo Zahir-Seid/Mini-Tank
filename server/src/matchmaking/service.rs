@@ -214,6 +214,23 @@ pub async fn leave_queue(state: &AppState, player_id: Uuid, mode_key: &str) -> A
     Ok(())
 }
 
+/// Detach a player from a room: the seat becomes a bot (the room shuts down
+/// when no humans remain), the roster entry is dropped and the assignment is
+/// released. Idempotent, so callers can use it defensively.
+pub async fn leave_room(state: &AppState, player_id: Uuid, room_id: Uuid) {
+    // Detach from the roster and the assignment first: the room's cleanup
+    // pushes game_over to roster players and closes their registry entry,
+    // which would tear down a socket that is merely leaving.
+    let mut queue = MatchmakingQueue::new(state.redis.clone());
+    let _ = queue.remove_room_player(room_id, player_id).await;
+    let _ = queue
+        .release_player_state(player_id, &PlayerState::in_room(room_id))
+        .await;
+    if let Ok(handle) = state.room_manager.get(room_id).await {
+        let _ = handle.leave(player_id).await;
+    }
+}
+
 pub async fn leave_all_queues(state: &AppState, player_id: Uuid) -> AppResult<()> {
     let mut queue = MatchmakingQueue::new(state.redis.clone());
     queue.dequeue_all(player_id).await?;

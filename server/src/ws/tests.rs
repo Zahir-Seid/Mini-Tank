@@ -447,3 +447,157 @@ async fn leave_room_releases_the_seat_and_shuts_the_room_down() {
         "leave_room must release the assignment and shut the room down"
     );
 }
+
+/// Restarting a local match sends leave_room and then create_private_room on
+/// the same socket. The old assignment must be gone by then.
+#[tokio::test]
+async fn leave_then_create_again_on_the_same_socket() {
+    let Some(state) = test_state().await else {
+        eprintln!("skipping: Redis unavailable");
+        return;
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let app = crate::build_router(state.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let player = Uuid::new_v4();
+    let ticket = mint_ticket(&state, player).await;
+    let mut stream = handshake(addr, &ticket).await;
+
+    let create = br#"{"v":2,"type":"create_private_room","mode":"classic_4","map_id":1}"#;
+    stream
+        .write_all(&masked_text_frame(create))
+        .await
+        .expect("create written");
+    let created = tokio::time::timeout(Duration::from_secs(5), read_text_frame(&mut stream))
+        .await
+        .expect("room_created timed out");
+    let created: serde_json::Value = serde_json::from_str(&created).expect("json");
+    assert_eq!(created["type"], "room_created");
+
+    // The practice flow: host starts the room (bots fill it) and plays a bit.
+    let start = br#"{"v":2,"type":"start_room"}"#;
+    stream
+        .write_all(&masked_text_frame(start))
+        .await
+        .expect("start written");
+    for _ in 0..5 {
+        let _ = tokio::time::timeout(Duration::from_secs(2), read_text_frame(&mut stream))
+            .await
+            .expect("frame timed out");
+    }
+
+    let leave = br#"{"v":2,"type":"leave_room"}"#;
+    stream
+        .write_all(&masked_text_frame(leave))
+        .await
+        .expect("leave written");
+    stream
+        .write_all(&masked_text_frame(create))
+        .await
+        .expect("second create written");
+
+    // Skip the snapshot stream of the room we left until the second answer.
+    let mut second = serde_json::Value::Null;
+    for _ in 0..50 {
+        let text = tokio::time::timeout(Duration::from_secs(5), read_text_frame(&mut stream))
+            .await
+            .expect("frame timed out");
+        let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+        match value["type"].as_str() {
+            Some("room_created") => {
+                second = value;
+                break;
+            }
+            Some("error") => {
+                panic!("second create rejected: {value}");
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        second["type"], "room_created",
+        "restart must create a new room"
+    );
+}
+
+/// Creating a room while already in one leaves the old room first, so a
+/// restart cannot fail with "Player already in room".
+#[tokio::test]
+async fn create_private_room_again_implicitly_leaves_the_old_one() {
+    let Some(state) = test_state().await else {
+        eprintln!("skipping: Redis unavailable");
+        return;
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let app = crate::build_router(state.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let player = Uuid::new_v4();
+    let ticket = mint_ticket(&state, player).await;
+    let mut stream = handshake(addr, &ticket).await;
+
+    let create = br#"{"v":2,"type":"create_private_room","mode":"classic_4","map_id":1}"#;
+    stream
+        .write_all(&masked_text_frame(create))
+        .await
+        .expect("create written");
+    let first = tokio::time::timeout(Duration::from_secs(5), read_text_frame(&mut stream))
+        .await
+        .expect("room_created timed out");
+    let first: serde_json::Value = serde_json::from_str(&first).expect("json");
+    assert_eq!(first["type"], "room_created");
+    let first_room: Uuid = first["room_id"]
+        .as_str()
+        .expect("id")
+        .parse()
+        .expect("uuid");
+
+    // No leave_room in between.
+    stream
+        .write_all(&masked_text_frame(create))
+        .await
+        .expect("second create written");
+
+    let mut second_room = None;
+    for _ in 0..50 {
+        let text = tokio::time::timeout(Duration::from_secs(5), read_text_frame(&mut stream))
+            .await
+            .expect("frame timed out");
+        let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+        match value["type"].as_str() {
+            Some("room_created") => {
+                second_room = value["room_id"].as_str().map(str::to_string);
+                break;
+            }
+            Some("error") => panic!("second create rejected: {value}"),
+            _ => {}
+        }
+    }
+    let second_room = second_room.expect("second room_created");
+    assert_ne!(second_room, first_room.to_string());
+
+    // The old room had no humans left, so it shut down.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if state.room_manager.get(first_room).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("old room must shut down");
+}

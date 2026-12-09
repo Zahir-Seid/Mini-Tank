@@ -42,11 +42,20 @@ impl BotBrain {
         let tolerance = bots.aim_tolerance_deg + (1.0 - skill) * bots.aim_tolerance_skill_deg;
 
         // Bullets are stopped by walls, pillars and crates; hazards let them
-        // pass, so only real cover counts as a blocked firing line.
-        let blocked = obstacles
+        // pass, so only real cover counts as a blocked firing line. Keep the
+        // nearest hit distance to steer around the cover.
+        let mut blocking: Option<(Vec2, f32)> = None;
+        for obstacle in obstacles
             .iter()
             .filter(|obstacle| obstacle.blocks_bullets())
-            .any(|obstacle| obstacle.raycast(bot.position, target).is_some());
+        {
+            if let Some(distance) = obstacle.raycast(bot.position, target)
+                && blocking.is_none_or(|(_, best)| distance < best)
+            {
+                blocking = Some((obstacle.position, distance));
+            }
+        }
+        let blocked = blocking.is_some();
 
         // Look-ahead in the travel direction. The spec forbids holding toward
         // a hazard, so the approach branch is gated on this.
@@ -56,15 +65,21 @@ impl BotBrain {
             .filter(|obstacle| obstacle.is_hazard())
             .any(|obstacle| obstacle.raycast(bot.position, look_ahead).is_some());
 
-        // Cover blocks the firing line: steer around it instead of spinning
-        // forever. The tank can only thrust where it faces, so aim at a flank
-        // angle and let the automatic spin sweep across it.
-        let flank = if blocked {
-            55.0 * if bot.spin_dir >= 0 { 1.0 } else { -1.0 }
-        } else {
-            0.0
+        // Cover blocks the firing line: follow the obstacle's tangent toward
+        // the side the target is on instead of spinning in place forever.
+        let desired = match blocking {
+            Some((center, distance)) => {
+                let hit = bot.position + to_target.normalized() * distance;
+                let away = (hit - bot.position).normalized();
+                let mut tangent = Vec2::new(-away.y, away.x);
+                if tangent.dot(target - center) < 0.0 {
+                    tangent = Vec2::new(away.y, -away.x);
+                }
+                angle_deg(tangent)
+            }
+            None => target_angle,
         };
-        let diff = angle_diff_deg(current, target_angle + flank);
+        let diff = angle_diff_deg(current, desired);
 
         if diff.abs() < tolerance && !blocked && rng.chance(bots.fire_chance) {
             // Aimed: press once (fire edge).
@@ -74,7 +89,7 @@ impl BotBrain {
             };
         }
 
-        // Close in when far, or whenever cover forces a flanking move.
+        // Close in when far, or whenever cover blocks the shot.
         let wants_distance = blocked || dist > bots.approach_distance;
         if wants_distance
             && diff.abs() < tolerance * bots.approach_tolerance_factor
@@ -216,6 +231,54 @@ mod tests {
             }
         }
         assert!(thrust, "a bot behind cover must try to move around it");
+    }
+
+    #[test]
+    fn two_bots_close_in_and_fight() {
+        use crate::sim::player::Controller;
+        use crate::sim::state::{GameMode, GameState};
+
+        let mut state = GameState::new(
+            GameMode::Classic,
+            GameMap::by_id(1).expect("map 1"),
+            Tuning::default(),
+            7,
+        );
+        let id_a = Uuid::from_u128(1);
+        let id_b = Uuid::from_u128(2);
+        let mut a = Player::new(id_a, "a".to_string(), 0, None, Vec2::ZERO);
+        a.controller = Controller::Bot;
+        let mut b = Player::new(id_b, "b".to_string(), 1, None, Vec2::ZERO);
+        b.controller = Controller::Bot;
+        state.add_player(a);
+        state.add_player(b);
+        // Opposite sides with pillars in between.
+        state.players[0].position = Vec2::new(100.0, 240.0);
+        state.players[1].position = Vec2::new(1180.0, 240.0);
+        state.phase = crate::sim::phase::GamePhase::InProgress;
+
+        let initial_entities = state.next_entity_id;
+        let mut rng = SplitMix64::new(11);
+
+        for _ in 0..1200 {
+            let players = state.players.clone();
+            for bot in players.iter().filter(|p| p.is_bot()) {
+                let input = BotBrain::compute_input(
+                    bot,
+                    nearest_target(bot, &players),
+                    &state.obstacles,
+                    &state.tuning,
+                    &mut rng,
+                );
+                state.queue_input(bot.id, input);
+            }
+            state.step();
+        }
+
+        assert!(
+            state.next_entity_id > initial_entities,
+            "bots must fire at each other"
+        );
     }
 
     #[test]

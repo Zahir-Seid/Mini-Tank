@@ -325,6 +325,17 @@ impl MatchmakingQueue {
     }
 
     /// Track the room roster in Redis for cleanup/debugging.
+    /// Drop a player from a room's roster (they left).
+    pub async fn remove_room_player(&mut self, room_id: Uuid, player_id: Uuid) -> AppResult<()> {
+        redis::cmd("SREM")
+            .arg(room_players_key(room_id))
+            .arg(player_id.to_string())
+            .query_async::<i64>(&mut self.redis)
+            .await
+            .map_err(AppError::Redis)?;
+        Ok(())
+    }
+
     pub async fn add_room_player(&mut self, room_id: Uuid, player_id: Uuid) -> AppResult<()> {
         let mut pipe = redis::pipe();
         pipe.cmd("SADD")
