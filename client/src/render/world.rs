@@ -546,79 +546,119 @@ fn draw_tank(tank: &TankView, view: &MatchView, camera: &Camera) {
     let (px, py) = (-fy, fx);
     let screen_angle = fy.atan2(fx).to_degrees();
 
-    // Two tread strips parallel to the facing direction.
-    let tread_len = radius * 0.95;
-    let tread_offset = radius * 0.58;
-    let tread_width = radius * 0.38;
-    let phase = (get_time() as f32 * 26.0) % 8.0;
+    // Angular tank silhouette aligned to the projected facing.
+    let fwd = (fx, fy);
+    let side = (px, py);
+    let center = (tx, ty - lift);
+
+    let hull_len = radius * 0.8;
+    let hull_half = radius * 0.55;
+    let tread_gap = radius * 0.66;
+    let tread_half = radius * 0.24;
+
+    // Base plate: gives the tank thickness under the details.
+    draw_ellipse(
+        tx,
+        ty - lift * 0.35,
+        radius * 2.0,
+        radius * 1.2,
+        screen_angle,
+        shade(tint, 0.3),
+    );
+
+    // Treads: solid blocks with track links.
     for sign in [-1.0f32, 1.0] {
-        let ox = px * tread_offset * sign;
-        let oy = py * tread_offset * sign;
-        draw_line(
-            tx + ox - fx * tread_len,
-            ty - lift + oy - fy * tread_len,
-            tx + ox + fx * tread_len,
-            ty - lift + oy + fy * tread_len,
-            tread_width,
+        let inner = sign * (tread_gap - tread_half);
+        let outer = sign * (tread_gap + tread_half);
+        let front_inner = offset(center, fwd, side, hull_len, inner);
+        let front_outer = offset(center, fwd, side, hull_len, outer);
+        let back_inner = offset(center, fwd, side, -hull_len, inner);
+        let back_outer = offset(center, fwd, side, -hull_len, outer);
+
+        quad(
+            front_inner,
+            front_outer,
+            back_outer,
+            back_inner,
             color(theme::TREAD),
         );
-        // Moving tread notches.
-        for dash in 0..4 {
-            let along = -tread_len + ((dash as f32 * 8.0 + phase) % (tread_len * 2.0));
-            draw_circle(
-                tx + ox + fx * along,
-                ty - lift + oy + fy * along,
-                tread_width * 0.18,
-                alpha(theme::TEXT_DIM, 80),
-            );
+
+        // Rounded tread ends.
+        let front_center = offset(center, fwd, side, hull_len, sign * tread_gap);
+        let back_center = offset(center, fwd, side, -hull_len, sign * tread_gap);
+        draw_circle(front_center.0, front_center.1, tread_half, color(theme::TREAD));
+        draw_circle(back_center.0, back_center.1, tread_half, color(theme::TREAD));
+
+        let links = 5;
+        for link in 0..links {
+            let along = -hull_len + (link as f32 + 0.5) * (2.0 * hull_len / links as f32);
+            let a = offset(center, fwd, side, along, inner);
+            let b = offset(center, fwd, side, along, outer);
+            draw_line(a.0, a.1, b.0, b.1, 1.0, alpha(theme::TEXT_DIM, 60));
         }
     }
 
-    // Hull.
-    draw_ellipse(
-        tx,
-        ty - lift,
-        radius * 1.5,
-        radius * 1.1,
-        screen_angle,
+    // Hull: rear block plus a pointed nose.
+    let rear_left = offset(center, fwd, side, -hull_len, -hull_half);
+    let rear_right = offset(center, fwd, side, -hull_len, hull_half);
+    let front_left = offset(center, fwd, side, hull_len * 0.8, -hull_half);
+    let front_right = offset(center, fwd, side, hull_len * 0.8, hull_half);
+    let nose = offset(center, fwd, side, hull_len * 1.05, 0.0);
+
+    quad(rear_left, rear_right, front_right, front_left, color(tint));
+    draw_triangle(
+        vec2(front_left.0, front_left.1),
+        vec2(front_right.0, front_right.1),
+        vec2(nose.0, nose.1),
         color(tint),
     );
-    draw_ellipse_lines(
-        tx,
-        ty - lift,
-        radius * 1.5,
-        radius * 1.1,
-        screen_angle,
-        1.5,
-        shade(tint, 0.5),
-    );
 
-    // Turret.
-    draw_circle(tx, ty - lift * 1.25, radius * 0.5, shade(tint, 0.8));
-    draw_circle_lines(
-        tx,
-        ty - lift * 1.25,
-        radius * 0.5,
-        1.0,
+    // Hull outline.
+    let outline = shade(tint, 0.45);
+    draw_line(rear_left.0, rear_left.1, front_left.0, front_left.1, 1.5, outline);
+    draw_line(rear_right.0, rear_right.1, front_right.0, front_right.1, 1.5, outline);
+    draw_line(front_left.0, front_left.1, nose.0, nose.1, 1.5, outline);
+    draw_line(front_right.0, front_right.1, nose.0, nose.1, 1.5, outline);
+    draw_line(rear_left.0, rear_left.1, rear_right.0, rear_right.1, 1.5, outline);
+
+    // Round turret with a dome highlight.
+    let turret = offset(center, fwd, side, radius * 0.08, 0.0);
+    let turret_y = turret.1 - lift * 0.3;
+    draw_circle(
+        turret.0,
+        turret_y + radius * 0.08,
+        radius * 0.42,
         shade(tint, 0.45),
     );
+    draw_circle(turret.0, turret_y, radius * 0.4, shade(tint, 0.85));
+    draw_circle(
+        turret.0 - radius * 0.1,
+        turret_y - radius * 0.1,
+        radius * 0.16,
+        alpha(theme::TEXT, 45),
+    );
 
-    // Barrel.
-    let barrel = radius * 1.45;
-    let (mx, my) = (
-        tx + fx * barrel,
-        ty - lift * 1.25 + fy * barrel,
+    // Short thick barrel with a muzzle brake.
+    let muzzle = offset(center, fwd, side, radius * 1.3, 0.0);
+    let muzzle_y = muzzle.1 - lift * 0.3;
+    draw_line(
+        turret.0,
+        turret_y,
+        muzzle.0,
+        muzzle_y,
+        radius * 0.2,
+        shade(tint, 0.5),
     );
     draw_line(
-        tx,
-        ty - lift * 1.25,
-        mx,
-        my,
-        radius * 0.26,
+        turret.0,
+        turret_y - radius * 0.05,
+        muzzle.0,
+        muzzle_y - radius * 0.05,
+        radius * 0.13,
         color(theme::BARREL),
     );
-    draw_circle(mx, my, radius * 0.3, alpha(theme::BULLET, 70));
-    draw_circle(mx, my, radius * 0.14, color(theme::BARREL));
+    draw_circle(muzzle.0, muzzle_y, radius * 0.3, alpha(theme::BULLET, 45));
+    draw_circle(muzzle.0, muzzle_y, radius * 0.16, color(theme::BARREL));
 
     // Status rings.
     if tank.shield {
@@ -866,4 +906,18 @@ fn quad(
 ) {
     draw_triangle(vec2(a.0, a.1), vec2(b.0, b.1), vec2(c.0, c.1), fill);
     draw_triangle(vec2(a.0, a.1), vec2(c.0, c.1), vec2(d.0, d.1), fill);
+}
+
+/// Point at `along` the forward axis and `across` the side axis.
+fn offset(
+    origin: (f32, f32),
+    forward: (f32, f32),
+    side: (f32, f32),
+    along: f32,
+    across: f32,
+) -> (f32, f32) {
+    (
+        origin.0 + forward.0 * along + side.0 * across,
+        origin.1 + forward.1 * along + side.1 * across,
+    )
 }
