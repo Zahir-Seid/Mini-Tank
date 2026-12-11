@@ -23,3 +23,9 @@ pub const TEAM_COLORS: [u32; 2] = [0xE57373, 0x64B5F6];
 pub const PANEL: u32 = 0x1E2633;
 pub const BUTTON: u32 = 0x2C3A4E;
 pub const BUTTON_HOVER: u32 = 0x3A4C66;
+
+/// Isometric world extras.
+pub const SHADOW: u32 = 0x0B0E13;
+pub const GRID: u32 = 0x232D3B;
+pub const TREAD: u32 = 0x141A22;
+pub const BARREL: u32 = 0xC3CCD9;

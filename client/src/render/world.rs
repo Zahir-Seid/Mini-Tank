@@ -1,18 +1,27 @@
-//! Draw the match world with procedural shapes.
+//! Isometric world rendering with procedural shapes.
+//!
+//! The simulation is top-down; this module projects it into a 2.5D diamond
+//! view and draws every object sorted back-to-front (painter's algorithm).
 
+use minitank_core::protocol::snapshot::{FlagDto, PowerupDto};
 use minitank_core::sim::ctf::FlagStatus;
-use minitank_core::sim::map::{ObstacleKind, ObstacleShape};
-use minitank_core::sim::math::forward;
+use minitank_core::sim::map::{Obstacle, ObstacleKind, ObstacleShape};
+use minitank_core::sim::math::{Vec2, forward};
 use minitank_core::sim::powerup::PowerUpKind;
 use minitank_core::sim::state::GameMode;
 use ply_engine::prelude::*;
 
 use crate::game::events::FxKind;
-use crate::game::interp::{self, TankView};
+use crate::game::interp::{self, BulletView, TankView};
 use crate::game::view::MatchView;
 use crate::render::camera::Camera;
-use crate::render::color;
+use crate::render::{alpha, color, shade};
 use crate::ui::theme;
+
+const WALL_HEIGHT: f32 = 34.0;
+const PILLAR_HEIGHT: f32 = 42.0;
+const CRATE_HEIGHT: f32 = 26.0;
+const TANK_LIFT: f32 = 10.0;
 
 /// Screen-shake offset in screen pixels (max 6 px), driven by the newest
 /// explosion effect.
@@ -39,264 +48,755 @@ pub fn shake_offset(view: &MatchView) -> (f32, f32) {
 }
 
 pub fn draw(view: &MatchView, camera: &Camera, shake_enabled: bool) {
-    let mut camera = *camera;
-    if shake_enabled {
+    let camera = if shake_enabled {
         let (dx, dy) = shake_offset(view);
-        camera.offset_x += dx;
-        camera.offset_y += dy;
-    }
+        camera.with_shake(dx, dy)
+    } else {
+        *camera
+    };
 
-    let (x, y, w, h) = camera.world_rect();
-    draw_rectangle(x, y, w, h, color(theme::FLOOR));
+    draw_floor(view, &camera);
 
-    // Obstacles (static).
+    let mut items: Vec<Item> = Vec::new();
     for obstacle in &view.room.map.obstacles {
-        let (cx, cy) = camera.point(obstacle.position.x, obstacle.position.y);
-        match obstacle.shape {
-            ObstacleShape::Box { half } => {
-                let tint = match obstacle.kind {
-                    ObstacleKind::Wall => theme::WALL,
-                    ObstacleKind::Crate => theme::CRATE,
-                    _ => theme::PILLAR,
-                };
-                let (bw, bh) = (camera.len(half.x * 2.0), camera.len(half.y * 2.0));
-                draw_rectangle(cx - bw / 2.0, cy - bh / 2.0, bw, bh, color(tint));
-            }
-            ObstacleShape::Circle { radius } => {
-                let tint = match obstacle.kind {
-                    ObstacleKind::Hazard => theme::HAZARD,
-                    _ => theme::PILLAR,
-                };
-                draw_circle(cx, cy, camera.len(radius), color(tint));
-                if obstacle.kind == ObstacleKind::Hazard {
-                    // Hazards kill on touch: mark them with a cross.
-                    let r = camera.len(radius) * 0.5;
-                    draw_line(cx - r, cy - r, cx + r, cy + r, 3.0, color(theme::BAD));
-                    draw_line(cx - r, cy + r, cx + r, cy - r, 3.0, color(theme::BAD));
-                }
-            }
-        }
+        items.push(Item::Obstacle(obstacle.clone()));
     }
-
-    // Flag bases.
-    for (team, base) in view.room.map.flag_bases.iter().enumerate() {
-        let (bx, by) = camera.point(base.x, base.y);
-        let half = 14.0 * camera.scale;
-        draw_rectangle_lines(
-            bx - half,
-            by - half,
-            half * 2.0,
-            half * 2.0,
-            2.0,
-            color(theme::TEAM_COLORS[team % 2]),
-        );
-    }
-
     if let Some(snapshot) = view.snapshots.back() {
-        // Flags.
         for flag in &snapshot.flags {
-            let (fx, fy) = camera.point(flag.position.x, flag.position.y);
-            let tint = theme::TEAM_COLORS[flag.team as usize % 2];
-            match &flag.status {
-                FlagStatus::AtBase => {
-                    let half = 9.0 * camera.scale;
-                    draw_rectangle(fx - half, fy - half, half * 2.0, half * 2.0, color(tint));
-                }
-                FlagStatus::Carried { .. } => {
-                    draw_circle(fx, fy, 8.0 * camera.scale, color(tint));
-                }
-                FlagStatus::Dropped { .. } => {
-                    let half = 7.0 * camera.scale;
-                    draw_rectangle(fx - half, fy - half, half * 2.0, half * 2.0, color(tint));
-                    draw_rectangle_lines(
-                        fx - half - 3.0,
-                        fy - half - 3.0,
-                        half * 2.0 + 6.0,
-                        half * 2.0 + 6.0,
-                        1.0,
-                        color(theme::TEXT_DIM),
-                    );
-                }
-            }
+            items.push(Item::Flag(flag.clone()));
         }
-
-        // Power-ups.
         for powerup in &snapshot.powerups {
-            if !powerup.active {
-                continue;
+            if powerup.active {
+                items.push(Item::Powerup(powerup.clone()));
             }
-            let (px, py) = camera.point(powerup.position.x, powerup.position.y);
-            let size = 10.0 * camera.scale;
-            let (tint, label) = match powerup.kind {
-                PowerUpKind::Shield => (theme::ACCENT, "S"),
-                PowerUpKind::RapidFire => (theme::BAD, "R"),
-                PowerUpKind::MultiShot => (theme::GOOD, "M"),
-            };
-            draw_rectangle(px - size, py - size, size * 2.0, size * 2.0, color(tint));
-            draw_text(
-                label,
-                px - 6.0,
-                py + 6.0,
-                18.0 * camera.scale,
-                color(theme::BACKGROUND),
-            );
         }
     }
-
-    // Bullets: a short trail along the velocity.
     for bullet in interp::bullets_at(&view.snapshots, view.render_tick) {
-        let (bx, by) = camera.point(bullet.position.x, bullet.position.y);
-        let direction = bullet.velocity.normalized();
-        draw_line(
-            bx,
-            by,
-            bx - direction.x * 12.0 * camera.scale,
-            by - direction.y * 12.0 * camera.scale,
-            3.0,
-            color(theme::BULLET),
-        );
-        draw_circle(bx, by, (3.0 * camera.scale).max(1.5), color(theme::BULLET));
+        items.push(Item::Bullet(bullet));
     }
-
-    // Tanks and wrecks.
     for tank in interp::tanks_at(&view.snapshots, view.render_tick) {
-        draw_tank(&tank, view, &camera);
+        items.push(Item::Tank(tank));
     }
-
-    // Effects.
     let tick = view.latest_tick;
     for fx in &view.fx.items {
         let Some(position) = fx.position else {
             continue;
         };
-        let (ex, ey) = camera.point(position.x, position.y);
-        let age = fx.age(tick) as f32;
-        match fx.kind {
-            FxKind::Explosion => {
-                let radius = camera.len(8.0 + age * 3.0);
-                draw_circle_lines(ex, ey, radius, 2.0, color(theme::BAD));
-                for i in 0..6 {
-                    let angle = i as f32 * std::f32::consts::TAU / 6.0 + age * 0.2;
-                    let distance = camera.len(4.0 + age * 2.0);
-                    draw_circle(
-                        ex + angle.cos() * distance,
-                        ey + angle.sin() * distance,
-                        2.5,
-                        color(theme::CRATE),
-                    );
-                }
-            }
-            FxKind::Hit => {
-                draw_circle_lines(
-                    ex,
-                    ey,
-                    camera.len(4.0 + age * 1.5),
-                    1.5,
-                    color(theme::BULLET),
-                );
-            }
-            FxKind::Muzzle => {
-                draw_circle(ex, ey, camera.len(5.0), color(theme::BULLET));
-            }
-            FxKind::Pickup => {
-                draw_circle_lines(ex, ey, camera.len(6.0 + age * 2.0), 2.0, color(theme::GOOD));
-            }
-            FxKind::Flag => {
-                draw_circle_lines(
-                    ex,
-                    ey,
-                    camera.len(10.0 + age * 2.0),
-                    2.0,
-                    color(theme::ACCENT),
+        items.push(Item::Fx {
+            kind: fx.kind,
+            position,
+            age: fx.age(tick),
+            ttl: fx.ttl,
+        });
+    }
+
+    items.sort_by(|a, b| {
+        a.depth()
+            .total_cmp(&b.depth())
+            .then_with(|| a.rank().cmp(&b.rank()))
+    });
+
+    for item in items {
+        match item {
+            Item::Obstacle(obstacle) => draw_obstacle(&obstacle, &camera),
+            Item::Tank(tank) => draw_tank(&tank, view, &camera),
+            Item::Bullet(bullet) => draw_bullet(&bullet, &camera),
+            Item::Powerup(powerup) => draw_powerup(&powerup, &camera),
+            Item::Flag(flag) => draw_flag(&flag, &camera),
+            Item::Fx {
+                kind,
+                position,
+                age,
+                ttl,
+            } => draw_fx(kind, position, age, ttl, &camera),
+        }
+    }
+}
+
+/// One drawable in the depth-sorted list.
+enum Item {
+    Obstacle(Obstacle),
+    Tank(TankView),
+    Bullet(BulletView),
+    Powerup(PowerupDto),
+    Flag(FlagDto),
+    Fx {
+        kind: FxKind,
+        position: Vec2,
+        age: u32,
+        ttl: u32,
+    },
+}
+
+impl Item {
+    fn position(&self) -> Vec2 {
+        match self {
+            Item::Obstacle(obstacle) => obstacle.position,
+            Item::Tank(tank) => tank.position,
+            Item::Bullet(bullet) => bullet.position,
+            Item::Powerup(powerup) => powerup.position,
+            Item::Flag(flag) => flag.position,
+            Item::Fx { position, .. } => *position,
+        }
+    }
+
+    fn depth(&self) -> f32 {
+        let position = self.position();
+        position.x + position.y
+    }
+
+    /// Tie-breaker for equal depth: ground decals first, actors last.
+    fn rank(&self) -> u8 {
+        match self {
+            Item::Obstacle(_) => 0,
+            Item::Flag(_) => 1,
+            Item::Powerup(_) => 2,
+            Item::Bullet(_) => 3,
+            Item::Tank(_) => 4,
+            Item::Fx { .. } => 5,
+        }
+    }
+}
+
+// ----------------------------------------------------------------------
+// Floor
+// ----------------------------------------------------------------------
+
+fn draw_floor(view: &MatchView, camera: &Camera) {
+    let width = view.room.map.width;
+    let height = view.room.map.height;
+    let corners = [
+        camera.point(0.0, 0.0),
+        camera.point(width, 0.0),
+        camera.point(width, height),
+        camera.point(0.0, height),
+    ];
+
+    let floor = color(theme::FLOOR);
+    draw_triangle(
+        vec2(corners[0].0, corners[0].1),
+        vec2(corners[1].0, corners[1].1),
+        vec2(corners[2].0, corners[2].1),
+        floor,
+    );
+    draw_triangle(
+        vec2(corners[0].0, corners[0].1),
+        vec2(corners[2].0, corners[2].1),
+        vec2(corners[3].0, corners[3].1),
+        floor,
+    );
+
+    // Grid along both world axes.
+    let grid = color(theme::GRID);
+    let step = 80.0;
+    let steps_x = (width / step).floor() as i32;
+    for i in 0..=steps_x {
+        let x = i as f32 * step;
+        let a = camera.point(x, 0.0);
+        let b = camera.point(x, height);
+        draw_line(a.0, a.1, b.0, b.1, 1.0, grid);
+    }
+    let steps_y = (height / step).floor() as i32;
+    for i in 0..=steps_y {
+        let y = i as f32 * step;
+        let a = camera.point(0.0, y);
+        let b = camera.point(width, y);
+        draw_line(a.0, a.1, b.0, b.1, 1.0, grid);
+    }
+
+    // Arena border.
+    let border = color(theme::WALL);
+    for i in 0..4 {
+        let a = corners[i];
+        let b = corners[(i + 1) % 4];
+        draw_line(a.0, a.1, b.0, b.1, 2.0, border);
+    }
+
+    // Spawn pads and flag bases as ground decals.
+    for (slot, point) in view.room.map.spawns_by_slot.iter().enumerate() {
+        let (x, y) = camera.point(point.x, point.y);
+        draw_ellipse(
+            x,
+            y,
+            camera.len(36.0),
+            camera.len(18.0),
+            0.0,
+            alpha(theme::TANK_COLORS[slot % 4], 45),
+        );
+    }
+    let per_team = (view.room.map.team_spawns.len() / 2).max(1);
+    for (i, point) in view.room.map.team_spawns.iter().enumerate() {
+        let (x, y) = camera.point(point.x, point.y);
+        draw_ellipse(
+            x,
+            y,
+            camera.len(32.0),
+            camera.len(16.0),
+            0.0,
+            alpha(theme::TEAM_COLORS[(i / per_team) % 2], 45),
+        );
+    }
+    for (team, base) in view.room.map.flag_bases.iter().enumerate() {
+        let (x, y) = camera.point(base.x, base.y);
+        draw_ellipse_lines(
+            x,
+            y,
+            camera.len(30.0),
+            camera.len(15.0),
+            0.0,
+            2.0,
+            color(theme::TEAM_COLORS[team % 2]),
+        );
+    }
+}
+
+// ----------------------------------------------------------------------
+// Obstacles
+// ----------------------------------------------------------------------
+
+fn obstacle_height(kind: ObstacleKind) -> f32 {
+    match kind {
+        ObstacleKind::Wall => WALL_HEIGHT,
+        ObstacleKind::Pillar => PILLAR_HEIGHT,
+        ObstacleKind::Crate => CRATE_HEIGHT,
+        ObstacleKind::Hazard => 8.0,
+    }
+}
+
+fn draw_obstacle(obstacle: &Obstacle, camera: &Camera) {
+    match obstacle.shape {
+        ObstacleShape::Box { half } => {
+            let (top, side_a, side_b) = match obstacle.kind {
+                ObstacleKind::Crate => (
+                    color(theme::CRATE),
+                    shade(theme::CRATE, 0.7),
+                    shade(theme::CRATE, 0.5),
+                ),
+                _ => (
+                    color(theme::WALL),
+                    shade(theme::WALL, 0.72),
+                    shade(theme::WALL, 0.52),
+                ),
+            };
+            draw_box(
+                camera,
+                obstacle.position,
+                half,
+                obstacle_height(obstacle.kind),
+                top,
+                side_a,
+                side_b,
+            );
+        }
+        ObstacleShape::Circle { radius } => {
+            if obstacle.kind == ObstacleKind::Hazard {
+                draw_hazard(camera, obstacle.position, radius);
+            } else {
+                draw_cylinder(
+                    camera,
+                    obstacle.position,
+                    radius,
+                    obstacle_height(obstacle.kind),
+                    color(theme::PILLAR),
+                    shade(theme::PILLAR, 0.55),
                 );
             }
         }
     }
 }
 
+fn draw_box(
+    camera: &Camera,
+    center: Vec2,
+    half: Vec2,
+    height: f32,
+    top: MacroquadColor,
+    side_a: MacroquadColor,
+    side_b: MacroquadColor,
+) {
+    let lift = camera.lift(height);
+    let (ax, ay) = camera.point(center.x - half.x, center.y - half.y);
+    let (bx, by) = camera.point(center.x + half.x, center.y - half.y);
+    let (cx, cy) = camera.point(center.x + half.x, center.y + half.y);
+    let (dx, dy) = camera.point(center.x - half.x, center.y + half.y);
+
+    // Ground shadow, offset away from the light.
+    quad(
+        (ax + 6.0, ay + 4.0),
+        (bx + 6.0, by + 4.0),
+        (cx + 6.0, cy + 4.0),
+        (dx + 6.0, dy + 4.0),
+        color(theme::SHADOW),
+    );
+
+    // Visible faces: +x and +y point toward the viewer.
+    quad(
+        (bx, by),
+        (cx, cy),
+        (cx, cy - lift),
+        (bx, by - lift),
+        side_a,
+    );
+    quad(
+        (cx, cy),
+        (dx, dy),
+        (dx, dy - lift),
+        (cx, cy - lift),
+        side_b,
+    );
+
+    // Top face.
+    quad(
+        (ax, ay - lift),
+        (bx, by - lift),
+        (cx, cy - lift),
+        (dx, dy - lift),
+        top,
+    );
+}
+
+fn draw_cylinder(
+    camera: &Camera,
+    center: Vec2,
+    radius: f32,
+    height: f32,
+    top: MacroquadColor,
+    side: MacroquadColor,
+) {
+    let (cx, cy) = camera.point(center.x, center.y);
+    let rx = camera.len(radius) * 1.2;
+    let ry = camera.len(radius) * 0.6;
+    let lift = camera.lift(height);
+
+    draw_ellipse(
+        cx + 4.0,
+        cy + 3.0,
+        rx * 2.0,
+        ry * 2.0,
+        0.0,
+        color(theme::SHADOW),
+    );
+    draw_ellipse(cx, cy, rx * 2.0, ry * 2.0, 0.0, side);
+    draw_rectangle(cx - rx, cy - lift, rx * 2.0, lift, side);
+    draw_ellipse(cx, cy - lift, rx * 2.0, ry * 2.0, 0.0, top);
+}
+
+fn draw_hazard(camera: &Camera, center: Vec2, radius: f32) {
+    let (cx, cy) = camera.point(center.x, center.y);
+    let rx = camera.len(radius) * 1.15;
+    let ry = camera.len(radius) * 0.58;
+    let thorn = color(theme::BAD);
+
+    draw_ellipse(
+        cx + 3.0,
+        cy + 2.0,
+        rx * 2.0,
+        ry * 2.0,
+        0.0,
+        color(theme::SHADOW),
+    );
+    draw_ellipse(
+        cx,
+        cy,
+        rx * 2.0,
+        ry * 2.0,
+        0.0,
+        shade(theme::HAZARD, 0.7),
+    );
+
+    for i in 0..8 {
+        let angle = i as f32 * std::f32::consts::TAU / 8.0;
+        let bx = cx + angle.cos() * rx;
+        let by = cy + angle.sin() * ry;
+        let tip = (
+            cx + angle.cos() * rx * 1.3,
+            cy + angle.sin() * ry * 1.6 - camera.len(6.0),
+        );
+        draw_triangle(
+            vec2(bx - 3.0, by),
+            vec2(bx + 3.0, by),
+            vec2(tip.0, tip.1),
+            thorn,
+        );
+    }
+    draw_ellipse(
+        cx,
+        cy - camera.len(3.0),
+        rx * 1.1,
+        ry * 1.1,
+        0.0,
+        color(theme::HAZARD),
+    );
+}
+
+// ----------------------------------------------------------------------
+// Tanks
+// ----------------------------------------------------------------------
+
 fn draw_tank(tank: &TankView, view: &MatchView, camera: &Camera) {
     let (tx, ty) = camera.point(tank.position.x, tank.position.y);
     let radius = camera.len(view.room.tuning.tank_radius);
+    let lift = camera.lift(TANK_LIFT);
     let tint = match tank.team {
         Some(team) => theme::TEAM_COLORS[team as usize % 2],
         None => theme::TANK_COLORS[tank.color_slot as usize % 4],
     };
 
+    draw_ellipse(
+        tx,
+        ty,
+        radius * 2.2,
+        radius * 1.1,
+        0.0,
+        color(theme::SHADOW),
+    );
+
     if !tank.alive {
         if view.room.mode == GameMode::Ctf {
-            // Waiting to respawn: a ghost outline.
-            draw_circle_lines(tx, ty, radius, 1.0, color(theme::TEXT_DIM));
+            // Waiting to respawn: a ghost footprint.
+            draw_ellipse_lines(
+                tx,
+                ty,
+                radius * 2.0,
+                radius * 1.0,
+                0.0,
+                1.5,
+                color(theme::TEXT_DIM),
+            );
             draw_text(
-                "…",
-                tx - 5.0,
-                ty + 5.0,
-                18.0 * camera.scale,
+                "...",
+                tx - radius * 0.4,
+                ty - lift,
+                16.0,
                 color(theme::TEXT_DIM),
             );
         } else {
             // Classic: the wreck stays and still blocks.
-            draw_circle(tx, ty, radius, color(theme::WRECK));
-            draw_circle_lines(tx, ty, radius, 2.0, color(theme::TEXT_DIM));
+            draw_ellipse(
+                tx,
+                ty - lift * 0.3,
+                radius * 1.8,
+                radius * 0.9,
+                0.0,
+                color(theme::WRECK),
+            );
+            draw_line(
+                tx - radius * 0.5,
+                ty - lift * 0.3 - radius * 0.35,
+                tx + radius * 0.5,
+                ty - lift * 0.3 + radius * 0.35,
+                2.0,
+                color(theme::TEXT_DIM),
+            );
+            draw_line(
+                tx - radius * 0.5,
+                ty - lift * 0.3 + radius * 0.35,
+                tx + radius * 0.5,
+                ty - lift * 0.3 - radius * 0.35,
+                2.0,
+                color(theme::TEXT_DIM),
+            );
         }
         return;
     }
 
-    draw_circle(tx, ty, radius, color(tint));
+    // Project the facing direction; normalize in screen space.
+    let direction = forward(tank.rotation_deg);
+    let (mut fx, mut fy) = camera.dir(direction.x, direction.y);
+    let length = (fx * fx + fy * fy).sqrt().max(0.001);
+    fx /= length;
+    fy /= length;
+    let (px, py) = (-fy, fx);
+
+    // Two tread strips parallel to the facing direction.
+    let tread_len = radius * 0.95;
+    let tread_offset = radius * 0.58;
+    let tread_width = radius * 0.38;
+    for sign in [-1.0f32, 1.0] {
+        let ox = px * tread_offset * sign;
+        let oy = py * tread_offset * sign;
+        draw_line(
+            tx + ox - fx * tread_len,
+            ty - lift + oy - fy * tread_len,
+            tx + ox + fx * tread_len,
+            ty - lift + oy + fy * tread_len,
+            tread_width,
+            color(theme::TREAD),
+        );
+    }
+
+    // Hull.
+    draw_ellipse(
+        tx,
+        ty - lift,
+        radius * 1.5,
+        radius * 1.1,
+        0.0,
+        color(tint),
+    );
+    draw_ellipse_lines(
+        tx,
+        ty - lift,
+        radius * 1.5,
+        radius * 1.1,
+        0.0,
+        1.5,
+        shade(tint, 0.5),
+    );
+
+    // Turret.
+    draw_circle(tx, ty - lift * 1.25, radius * 0.5, shade(tint, 0.8));
+    draw_circle_lines(
+        tx,
+        ty - lift * 1.25,
+        radius * 0.5,
+        1.0,
+        shade(tint, 0.45),
+    );
+
+    // Barrel.
+    let barrel = radius * 1.45;
+    draw_line(
+        tx,
+        ty - lift * 1.25,
+        tx + fx * barrel,
+        ty - lift * 1.25 + fy * barrel,
+        radius * 0.26,
+        color(theme::BARREL),
+    );
+    draw_circle(
+        tx + fx * barrel,
+        ty - lift * 1.25 + fy * barrel,
+        radius * 0.15,
+        color(theme::BARREL),
+    );
+
+    // Status rings.
     if tank.shield {
-        draw_circle_lines(
+        draw_ellipse_lines(
             tx,
-            ty,
-            radius + 5.0 * camera.scale,
+            ty - lift,
+            radius * 2.1,
+            radius * 1.35,
+            0.0,
             2.0,
             color(theme::ACCENT),
         );
     }
     if tank.disconnected {
-        draw_circle_lines(
+        draw_ellipse_lines(
             tx,
             ty,
-            radius + 8.0 * camera.scale,
+            radius * 2.4,
+            radius * 1.2,
+            0.0,
             1.0,
             color(theme::TEXT_DIM),
         );
     }
     if tank.bot {
-        draw_circle_lines(tx, ty, radius * 0.55, 1.0, color(theme::BACKGROUND));
+        draw_circle_lines(
+            tx,
+            ty - lift * 1.25,
+            radius * 0.3,
+            1.0,
+            color(theme::BACKGROUND),
+        );
     }
 
-    // Rotation 0 faces down, clockwise positive.
-    let direction = forward(tank.rotation_deg);
-    draw_line(
-        tx,
-        ty,
-        tx + direction.x * radius,
-        ty + direction.y * radius,
-        4.0 * camera.scale,
-        color(theme::BACKGROUND),
-    );
-
-    // Never rely on colour alone: team badge in CTF, number in Classic.
+    // Badge: never rely on colour alone.
     let badge = match tank.team {
         Some(0) => "R".to_string(),
         Some(1) => "B".to_string(),
         _ => format!("{}", tank.color_slot + 1),
     };
+    let dims = measure_text(&badge, None, 17, 1.0);
     draw_text(
         &badge,
-        tx - 5.0,
-        ty + 5.0,
-        20.0 * camera.scale,
-        color(theme::BACKGROUND),
+        tx - dims.width / 2.0,
+        ty - lift * 2.4,
+        17.0,
+        color(theme::TEXT),
     );
 
+    // Carried flag.
     if let Some(team) = tank.carrying_flag {
-        let flag_tint = theme::TEAM_COLORS[team as usize % 2];
-        draw_rectangle(
-            tx - 4.0,
-            ty - radius - 14.0 * camera.scale,
-            8.0,
-            10.0 * camera.scale,
-            color(flag_tint),
+        let flag = color(theme::TEAM_COLORS[team as usize % 2]);
+        draw_line(
+            tx,
+            ty - lift * 2.0,
+            tx,
+            ty - lift * 2.0 - 18.0,
+            2.0,
+            color(theme::TEXT_DIM),
+        );
+        draw_triangle(
+            vec2(tx, ty - lift * 2.0 - 18.0),
+            vec2(tx, ty - lift * 2.0 - 8.0),
+            vec2(tx + 12.0, ty - lift * 2.0 - 13.0),
+            flag,
         );
     }
+}
+
+// ----------------------------------------------------------------------
+// Bullets, power-ups, flags, effects
+// ----------------------------------------------------------------------
+
+fn draw_bullet(bullet: &BulletView, camera: &Camera) {
+    let (bx, by) = camera.point(bullet.position.x, bullet.position.y);
+    let lift = camera.lift(12.0);
+
+    draw_ellipse(bx, by, 8.0, 4.0, 0.0, color(theme::SHADOW));
+
+    let (dx, dy) = camera.dir(bullet.velocity.x, bullet.velocity.y);
+    let length = (dx * dx + dy * dy).sqrt().max(0.001);
+    let (dx, dy) = (dx / length, dy / length);
+
+    draw_line(
+        bx - dx * 14.0,
+        by - lift - dy * 14.0,
+        bx,
+        by - lift,
+        3.0,
+        color(theme::BULLET),
+    );
+    draw_circle(bx, by - lift, 3.5, color(theme::BULLET));
+}
+
+fn draw_powerup(powerup: &PowerupDto, camera: &Camera) {
+    let (px, py) = camera.point(powerup.position.x, powerup.position.y);
+    let lift = camera.lift(16.0);
+    let (tint, label) = match powerup.kind {
+        PowerUpKind::Shield => (theme::ACCENT, "S"),
+        PowerUpKind::RapidFire => (theme::BAD, "R"),
+        PowerUpKind::MultiShot => (theme::GOOD, "M"),
+    };
+
+    draw_ellipse(px, py, 14.0, 7.0, 0.0, color(theme::SHADOW));
+    draw_poly(px, py - lift, 4, camera.len(11.0), 0.0, color(tint));
+    draw_poly_lines(
+        px,
+        py - lift,
+        4,
+        camera.len(11.0),
+        0.0,
+        1.5,
+        shade(tint, 0.55),
+    );
+    let dims = measure_text(label, None, 15, 1.0);
+    draw_text(
+        label,
+        px - dims.width / 2.0,
+        py - lift + 5.0,
+        15.0,
+        color(theme::BACKGROUND),
+    );
+}
+
+fn draw_flag(flag: &FlagDto, camera: &Camera) {
+    let (fx, fy) = camera.point(flag.position.x, flag.position.y);
+    let tint = theme::TEAM_COLORS[flag.team as usize % 2];
+
+    draw_ellipse(fx, fy, 16.0, 8.0, 0.0, color(theme::SHADOW));
+
+    let top = fy - camera.lift(40.0);
+    draw_line(fx, fy, fx, top, 2.0, color(theme::TEXT_DIM));
+    draw_triangle(
+        vec2(fx, top),
+        vec2(fx, top + 13.0),
+        vec2(fx + 15.0, top + 6.5),
+        color(tint),
+    );
+
+    match &flag.status {
+        FlagStatus::Dropped { .. } => {
+            draw_ellipse_lines(fx, fy, 22.0, 11.0, 0.0, 1.0, color(theme::TEXT_DIM));
+        }
+        FlagStatus::Carried { .. } => {
+            draw_circle(fx, top + 6.5, 3.0, color(tint));
+        }
+        FlagStatus::AtBase => {}
+    }
+}
+
+fn draw_fx(kind: FxKind, position: Vec2, age: u32, ttl: u32, camera: &Camera) {
+    let (ex, ey) = camera.point(position.x, position.y);
+    let life = 1.0 - (age as f32 / ttl.max(1) as f32).clamp(0.0, 1.0);
+    let lift = camera.lift(12.0);
+
+    match kind {
+        FxKind::Explosion => {
+            let radius = camera.len(10.0 + age as f32 * 3.0) * (0.4 + 0.6 * life);
+            draw_circle(
+                ex,
+                ey - lift,
+                radius.max(1.0),
+                alpha(theme::BAD, (120.0 * life) as u8),
+            );
+            draw_circle_lines(
+                ex,
+                ey - lift,
+                radius.max(1.0),
+                2.0,
+                color(theme::CRATE),
+            );
+            for i in 0..6 {
+                let angle = i as f32 * std::f32::consts::TAU / 6.0 + age as f32 * 0.2;
+                let distance = camera.len(4.0 + age as f32 * 2.0);
+                draw_circle(
+                    ex + angle.cos() * distance,
+                    ey - lift + angle.sin() * distance,
+                    2.5,
+                    color(theme::CRATE),
+                );
+            }
+        }
+        FxKind::Hit => {
+            draw_circle_lines(
+                ex,
+                ey - lift,
+                camera.len(4.0 + age as f32 * 1.5),
+                1.5,
+                color(theme::BULLET),
+            );
+        }
+        FxKind::Muzzle => {
+            draw_circle(ex, ey - lift, camera.len(5.0), alpha(theme::BULLET, 200));
+        }
+        FxKind::Pickup => {
+            draw_circle_lines(
+                ex,
+                ey - lift,
+                camera.len(6.0 + age as f32 * 2.0),
+                2.0,
+                color(theme::GOOD),
+            );
+        }
+        FxKind::Flag => {
+            draw_circle_lines(
+                ex,
+                ey - lift,
+                camera.len(10.0 + age as f32 * 2.0),
+                2.0,
+                color(theme::ACCENT),
+            );
+        }
+    }
+}
+
+// ----------------------------------------------------------------------
+// Helpers
+// ----------------------------------------------------------------------
+
+/// Fill a screen-space quad with two triangles.
+fn quad(
+    a: (f32, f32),
+    b: (f32, f32),
+    c: (f32, f32),
+    d: (f32, f32),
+    fill: MacroquadColor,
+) {
+    draw_triangle(vec2(a.0, a.1), vec2(b.0, b.1), vec2(c.0, c.1), fill);
+    draw_triangle(vec2(a.0, a.1), vec2(c.0, c.1), vec2(d.0, d.1), fill);
 }
