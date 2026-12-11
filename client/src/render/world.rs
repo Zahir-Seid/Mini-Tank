@@ -111,6 +111,8 @@ pub fn draw(view: &MatchView, camera: &Camera, shake_enabled: bool) {
             } => draw_fx(kind, position, age, ttl, &camera),
         }
     }
+
+    crate::render::backdrop::draw_vignette(screen_width(), screen_height());
 }
 
 /// One drawable in the depth-sorted list.
@@ -184,6 +186,19 @@ fn draw_floor(view: &MatchView, camera: &Camera) {
         vec2(corners[2].0, corners[2].1),
         vec2(corners[3].0, corners[3].1),
         floor,
+    );
+
+    // Soft centre glow: the projected arena bounding ellipse.
+    let (cx, cy) = camera.point(width / 2.0, height / 2.0);
+    let span = camera.len(width + height);
+    draw_ellipse(cx, cy, span, span * 0.5, 0.0, alpha(theme::ACCENT, 8));
+    draw_ellipse(
+        cx,
+        cy,
+        span * 0.6,
+        span * 0.3,
+        0.0,
+        alpha(theme::ACCENT, 6),
     );
 
     // Grid along both world axes.
@@ -353,6 +368,11 @@ fn draw_box(
         (dx, dy - lift),
         top,
     );
+
+    // Bevel: catch the light on the two back edges.
+    let highlight = alpha(theme::TEXT, 34);
+    draw_line(ax, ay - lift, bx, by - lift, 1.0, highlight);
+    draw_line(ax, ay - lift, dx, dy - lift, 1.0, highlight);
 }
 
 fn draw_cylinder(
@@ -379,12 +399,21 @@ fn draw_cylinder(
     draw_ellipse(cx, cy, rx * 2.0, ry * 2.0, 0.0, side);
     draw_rectangle(cx - rx, cy - lift, rx * 2.0, lift, side);
     draw_ellipse(cx, cy - lift, rx * 2.0, ry * 2.0, 0.0, top);
+    draw_ellipse(
+        cx - rx * 0.2,
+        cy - lift - ry * 0.2,
+        rx * 1.1,
+        ry * 0.9,
+        0.0,
+        alpha(theme::TEXT, 24),
+    );
 }
 
 fn draw_hazard(camera: &Camera, center: Vec2, radius: f32) {
     let (cx, cy) = camera.point(center.x, center.y);
-    let rx = camera.len(radius) * 1.15;
-    let ry = camera.len(radius) * 0.58;
+    let pulse = 1.0 + 0.07 * (get_time() as f32 * 4.0).sin();
+    let rx = camera.len(radius) * 1.15 * pulse;
+    let ry = camera.len(radius) * 0.58 * pulse;
     let thorn = color(theme::BAD);
 
     draw_ellipse(
@@ -442,6 +471,14 @@ fn draw_tank(tank: &TankView, view: &MatchView, camera: &Camera) {
         None => theme::TANK_COLORS[tank.color_slot as usize % 4],
     };
 
+    draw_ellipse(
+        tx,
+        ty,
+        radius * 3.2,
+        radius * 1.6,
+        0.0,
+        alpha(tint, 24),
+    );
     draw_ellipse(
         tx,
         ty,
@@ -507,11 +544,13 @@ fn draw_tank(tank: &TankView, view: &MatchView, camera: &Camera) {
     fx /= length;
     fy /= length;
     let (px, py) = (-fy, fx);
+    let screen_angle = fy.atan2(fx).to_degrees();
 
     // Two tread strips parallel to the facing direction.
     let tread_len = radius * 0.95;
     let tread_offset = radius * 0.58;
     let tread_width = radius * 0.38;
+    let phase = (get_time() as f32 * 26.0) % 8.0;
     for sign in [-1.0f32, 1.0] {
         let ox = px * tread_offset * sign;
         let oy = py * tread_offset * sign;
@@ -523,6 +562,16 @@ fn draw_tank(tank: &TankView, view: &MatchView, camera: &Camera) {
             tread_width,
             color(theme::TREAD),
         );
+        // Moving tread notches.
+        for dash in 0..4 {
+            let along = -tread_len + ((dash as f32 * 8.0 + phase) % (tread_len * 2.0));
+            draw_circle(
+                tx + ox + fx * along,
+                ty - lift + oy + fy * along,
+                tread_width * 0.18,
+                alpha(theme::TEXT_DIM, 80),
+            );
+        }
     }
 
     // Hull.
@@ -531,7 +580,7 @@ fn draw_tank(tank: &TankView, view: &MatchView, camera: &Camera) {
         ty - lift,
         radius * 1.5,
         radius * 1.1,
-        0.0,
+        screen_angle,
         color(tint),
     );
     draw_ellipse_lines(
@@ -539,7 +588,7 @@ fn draw_tank(tank: &TankView, view: &MatchView, camera: &Camera) {
         ty - lift,
         radius * 1.5,
         radius * 1.1,
-        0.0,
+        screen_angle,
         1.5,
         shade(tint, 0.5),
     );
@@ -556,29 +605,30 @@ fn draw_tank(tank: &TankView, view: &MatchView, camera: &Camera) {
 
     // Barrel.
     let barrel = radius * 1.45;
+    let (mx, my) = (
+        tx + fx * barrel,
+        ty - lift * 1.25 + fy * barrel,
+    );
     draw_line(
         tx,
         ty - lift * 1.25,
-        tx + fx * barrel,
-        ty - lift * 1.25 + fy * barrel,
+        mx,
+        my,
         radius * 0.26,
         color(theme::BARREL),
     );
-    draw_circle(
-        tx + fx * barrel,
-        ty - lift * 1.25 + fy * barrel,
-        radius * 0.15,
-        color(theme::BARREL),
-    );
+    draw_circle(mx, my, radius * 0.3, alpha(theme::BULLET, 70));
+    draw_circle(mx, my, radius * 0.14, color(theme::BARREL));
 
     // Status rings.
     if tank.shield {
+        let pulse = 1.0 + 0.06 * (get_time() as f32 * 6.0).sin();
         draw_ellipse_lines(
             tx,
             ty - lift,
-            radius * 2.1,
-            radius * 1.35,
-            0.0,
+            radius * 2.1 * pulse,
+            radius * 1.35 * pulse,
+            screen_angle,
             2.0,
             color(theme::ACCENT),
         );
@@ -653,6 +703,7 @@ fn draw_bullet(bullet: &BulletView, camera: &Camera) {
     let length = (dx * dx + dy * dy).sqrt().max(0.001);
     let (dx, dy) = (dx / length, dy / length);
 
+    draw_circle(bx, by - lift, 9.0, alpha(theme::BULLET, 40));
     draw_line(
         bx - dx * 14.0,
         by - lift - dy * 14.0,
@@ -666,7 +717,9 @@ fn draw_bullet(bullet: &BulletView, camera: &Camera) {
 
 fn draw_powerup(powerup: &PowerupDto, camera: &Camera) {
     let (px, py) = camera.point(powerup.position.x, powerup.position.y);
-    let lift = camera.lift(16.0);
+    let bob = (get_time() as f32 * 3.0 + powerup.id as f32).sin() * 3.0;
+    let lift = camera.lift(16.0) + bob;
+    let spin = get_time() as f32 * 45.0;
     let (tint, label) = match powerup.kind {
         PowerUpKind::Shield => (theme::ACCENT, "S"),
         PowerUpKind::RapidFire => (theme::BAD, "R"),
@@ -674,13 +727,14 @@ fn draw_powerup(powerup: &PowerupDto, camera: &Camera) {
     };
 
     draw_ellipse(px, py, 14.0, 7.0, 0.0, color(theme::SHADOW));
-    draw_poly(px, py - lift, 4, camera.len(11.0), 0.0, color(tint));
+    draw_circle(px, py - lift, camera.len(16.0), alpha(tint, 20));
+    draw_poly(px, py - lift, 4, camera.len(11.0), spin, color(tint));
     draw_poly_lines(
         px,
         py - lift,
         4,
         camera.len(11.0),
-        0.0,
+        spin,
         1.5,
         shade(tint, 0.55),
     );
@@ -699,13 +753,15 @@ fn draw_flag(flag: &FlagDto, camera: &Camera) {
     let tint = theme::TEAM_COLORS[flag.team as usize % 2];
 
     draw_ellipse(fx, fy, 16.0, 8.0, 0.0, color(theme::SHADOW));
+    draw_circle(fx, fy, 12.0, alpha(tint, 18));
 
     let top = fy - camera.lift(40.0);
+    let wave = (get_time() as f32 * 3.0 + flag.team as f32).sin() * 2.5;
     draw_line(fx, fy, fx, top, 2.0, color(theme::TEXT_DIM));
     draw_triangle(
         vec2(fx, top),
         vec2(fx, top + 13.0),
-        vec2(fx + 15.0, top + 6.5),
+        vec2(fx + 15.0, top + 6.5 + wave),
         color(tint),
     );
 
@@ -741,14 +797,25 @@ fn draw_fx(kind: FxKind, position: Vec2, age: u32, ttl: u32, camera: &Camera) {
                 2.0,
                 color(theme::CRATE),
             );
+            draw_circle(
+                ex,
+                ey - lift,
+                radius.max(1.0) * 0.55,
+                alpha(theme::BULLET, (140.0 * life) as u8),
+            );
             for i in 0..6 {
                 let angle = i as f32 * std::f32::consts::TAU / 6.0 + age as f32 * 0.2;
                 let distance = camera.len(4.0 + age as f32 * 2.0);
+                let particle = if i % 2 == 0 {
+                    theme::CRATE
+                } else {
+                    theme::BAD
+                };
                 draw_circle(
                     ex + angle.cos() * distance,
                     ey - lift + angle.sin() * distance,
                     2.5,
-                    color(theme::CRATE),
+                    color(particle),
                 );
             }
         }

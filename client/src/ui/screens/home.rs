@@ -9,6 +9,8 @@ pub fn draw(ui: &mut Ui<'_, ()>, app: &AppState, actions: &UiActions) {
     widgets::centered(ui, |ui| {
         widgets::panel(ui, 460.0, |ui| {
             widgets::heading(ui, "MiniTank Arena");
+            widgets::note(ui, "ISOMETRIC TANK BRAWL", theme::GOLD);
+            widgets::divider(ui);
             if let Some(session) = &app.session {
                 widgets::note(
                     ui,

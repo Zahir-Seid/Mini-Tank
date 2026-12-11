@@ -21,20 +21,35 @@ pub fn centered(ui: &mut Ui<'_, ()>, children: impl FnOnce(&mut Ui<'_, ()>)) {
         .children(children);
 }
 
-/// A fixed-width panel that stacks its children vertically.
+/// A framed card: gold rim, dark panel, stacked children.
 pub fn panel(ui: &mut Ui<'_, ()>, width: f32, children: impl FnOnce(&mut Ui<'_, ()>)) {
     ui.element()
         .width(fixed!(width))
         .height(fit!())
-        .background_color(theme::PANEL)
+        .background_color(theme::GOLD_DIM)
+        .corner_radius(16.0)
         .layout(|layout| {
             layout
                 .align(Left, Top)
                 .direction(TopToBottom)
-                .gap(10)
-                .padding(20)
+                .padding(2)
         })
-        .children(children);
+        .children(|ui| {
+            ui.element()
+                .width(grow!())
+                .height(fit!())
+                .background_color(theme::PANEL)
+                .corner_radius(14.0)
+                .border(|border| border.all(1).color(theme::GOLD))
+                .layout(|layout| {
+                    layout
+                        .align(Left, Top)
+                        .direction(TopToBottom)
+                        .gap(12)
+                        .padding(22)
+                })
+                .children(children);
+        });
 }
 
 /// A clickable button. The action is moved into the callback.
@@ -54,15 +69,25 @@ pub fn button_tinted(
     let mut action = Some(action);
     ui.element()
         .width(grow!())
-        .height(fixed!(44.0))
+        .height(fixed!(46.0))
         .background_color(tint)
+        .corner_radius(10.0)
+        .border(|border| border.all(1).color(theme::GOLD_DIM))
         .on_press(move |_, _| {
             if let Some(action) = action.take() {
                 actions.push(action);
             }
         })
         .children(|ui| {
-            ui.text(label, |text| text.font_size(18).color(theme::TEXT));
+            ui.element()
+                .width(grow!())
+                .height(grow!())
+                .layout(|layout| layout.align(CenterX, CenterY))
+                .children(|ui| {
+                    ui.text(label, |text| {
+                        text.font_size(17).letter_spacing(1).color(theme::TEXT)
+                    });
+                });
         });
 }
 
@@ -82,8 +107,10 @@ pub fn text_field<F>(
     let actions_changed = actions.clone();
     ui.element()
         .width(grow!())
-        .height(fixed!(40.0))
-        .background_color(theme::BACKGROUND)
+        .height(fixed!(42.0))
+        .background_color(theme::PANEL_LIGHT)
+        .corner_radius(8.0)
+        .border(|border| border.all(1).color(theme::GOLD_DIM))
         .text_input(|input| {
             let input = input
                 .placeholder(placeholder)
@@ -128,9 +155,35 @@ pub fn login_field(
 }
 
 pub fn heading(ui: &mut Ui<'_, ()>, label: &str) {
-    ui.text(label, |text| text.font_size(30).color(theme::TEXT));
+    ui.text(label, |text| {
+        text.font_size(32).letter_spacing(2).color(theme::GOLD)
+    });
 }
 
 pub fn note(ui: &mut Ui<'_, ()>, label: &str, color: u32) {
     ui.text(label, |text| text.font_size(15).color(color));
+}
+
+/// Thin gold rule, full width.
+pub fn divider(ui: &mut Ui<'_, ()>) {
+    ui.element()
+        .width(grow!())
+        .height(fixed!(1.0))
+        .background_color(theme::GOLD_DIM)
+        .empty();
+}
+
+/// Small rounded label.
+pub fn badge(ui: &mut Ui<'_, ()>, label: &str, tint: u32) {
+    ui.element()
+        .width(fit!())
+        .height(fixed!(22.0))
+        .background_color(tint)
+        .corner_radius(11.0)
+        .layout(|layout| layout.padding((2, 10, 2, 10)))
+        .children(|ui| {
+            ui.text(label, |text| {
+                text.font_size(12).color(theme::BACKGROUND)
+            });
+        });
 }

@@ -8,7 +8,7 @@ use minitank_client::input::InputMapper;
 use minitank_client::net::NetClient;
 use minitank_client::platform::storage::PlatformStorage;
 use minitank_client::render::camera::Camera;
-use minitank_client::render::{hud, world};
+use minitank_client::render::{backdrop, hud, world};
 use minitank_client::ui;
 use ply_engine::prelude::*;
 
@@ -168,7 +168,7 @@ async fn main() {
 
         // World (behind the UI).
         clear_background(ply_engine::prelude::MacroquadColor::new(
-            0.06, 0.08, 0.11, 1.0,
+            0.04, 0.05, 0.08, 1.0,
         ));
         if app.screen.is_match_like()
             && let Some(view) = &app.match_view
@@ -176,6 +176,8 @@ async fn main() {
             let camera = Camera::new(screen_width(), screen_height());
             world::draw(view, &camera, app.settings.screen_shake);
             hud::draw_hud(&app);
+        } else {
+            backdrop::draw();
         }
         hud::draw_reconnecting(&app);
 
