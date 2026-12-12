@@ -228,10 +228,6 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             vec![]
         }
 
-        Action::SelectMode(mode) => {
-            state.selected_mode = mode;
-            vec![]
-        }
         Action::PrivateCodeChanged(code) => {
             state.private.join_code = code;
             vec![]
@@ -315,10 +311,6 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         Action::OpenSettings => {
             state.screen = Screen::Settings;
-            vec![]
-        }
-        Action::CloseSettings => {
-            state.screen = Screen::Home;
             vec![]
         }
         Action::CycleVolume(channel) => {

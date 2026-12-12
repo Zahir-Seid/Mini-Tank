@@ -51,8 +51,6 @@ pub enum Action {
     /// Create a private room and immediately start it with bots.
     Practice(String),
     CancelQueue,
-    /// Home mode picker (classic_2/3/4).
-    SelectMode(String),
     /// Leave the current menu section for Home.
     BackToMenu,
 
@@ -74,7 +72,6 @@ pub enum Action {
     // ---- settings ----
     SettingsLoaded(Option<String>),
     OpenSettings,
-    CloseSettings,
     CycleVolume(VolumeChannel),
     ToggleScreenShake,
     ToggleDebugSetting,

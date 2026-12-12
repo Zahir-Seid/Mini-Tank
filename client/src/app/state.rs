@@ -312,8 +312,6 @@ pub struct AppState {
     pub last_button: ButtonState,
     /// Esc menu is open.
     pub paused: bool,
-    /// Mode selected on Home for quick match / practice.
-    pub selected_mode: String,
     pub private: PrivateRoom,
     pub chat: ChatState,
     pub settings: Settings,
@@ -346,7 +344,6 @@ impl Default for AppState {
             debug_overlay: false,
             last_button: ButtonState::default(),
             paused: false,
-            selected_mode: "classic_2".to_string(),
             private: PrivateRoom {
                 mode: "classic_2".to_string(),
                 map_id: 1,
