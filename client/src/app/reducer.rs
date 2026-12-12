@@ -174,29 +174,14 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                 vec![]
             }
         }
-        Action::LeaveRoom => {
-            state.match_view = None;
-            state.lobby = Default::default();
-            state.private.invite_code = None;
-            state.chat = Default::default();
-            state.paused = false;
-            state.screen = Screen::Home;
-            // The socket stays open: leave_room releases the seat server-side.
-            vec![Effect::Send(ClientMessage::LeaveRoom)]
-        }
+        Action::LeaveRoom => leave_room(state),
         Action::TogglePause => {
             if state.screen.is_match_like() {
                 state.paused = !state.paused;
             }
             vec![]
         }
-        Action::QuitToMenu => {
-            state.paused = false;
-            state.match_view = None;
-            state.lobby = Default::default();
-            state.screen = Screen::Home;
-            vec![Effect::Send(ClientMessage::LeaveRoom)]
-        }
+        Action::QuitToMenu => leave_room(state),
         Action::QuitToDesktop => {
             state.paused = false;
             vec![Effect::Quit]
@@ -543,6 +528,19 @@ fn reduce_http_err(
             vec![]
         }
     }
+}
+
+/// Drop every room-scoped bit of state and tell the server to release the
+/// seat. The socket stays open: `leave_room` is all the server needs.
+fn leave_room(state: &mut AppState) -> Vec<Effect> {
+    state.match_view = None;
+    state.lobby = Default::default();
+    state.private.invite_code = None;
+    state.private.is_host = false;
+    state.chat = Default::default();
+    state.paused = false;
+    state.screen = Screen::Home;
+    vec![Effect::Send(ClientMessage::LeaveRoom)]
 }
 
 /// A failed ticket/refresh request must not strand the client: let the
@@ -1505,11 +1503,16 @@ mod tests {
             }),
         );
         reduce(&mut state, Action::TogglePause);
+        state.private.invite_code = Some("ABCDEFGH".to_string());
 
         let effects = reduce(&mut state, Action::QuitToMenu);
         assert_eq!(state.screen, Screen::Home);
         assert!(!state.paused);
         assert!(state.match_view.is_none());
+        // The room is left, so the Private room screen must not keep showing
+        // its in-room view.
+        assert!(state.private.invite_code.is_none());
+        assert!(!state.private.is_host);
         assert!(matches!(
             effects.as_slice(),
             [Effect::Send(ClientMessage::LeaveRoom)]
