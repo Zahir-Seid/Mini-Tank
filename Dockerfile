@@ -17,8 +17,11 @@ COPY core/Cargo.toml core/
 COPY server/Cargo.toml server/
 COPY client/Cargo.toml client/
 
+# The dummy server target needs a real `main`: the cache build below compiles
+# the binary, and an empty main.rs fails with E0601.
 RUN mkdir -p core/src server/src client/src/bin \
-    && touch core/src/lib.rs server/src/main.rs client/src/main.rs client/src/bin/spike.rs
+    && touch core/src/lib.rs client/src/main.rs client/src/bin/spike.rs \
+    && echo 'fn main() {}' > server/src/main.rs
 
 # Cache third-party dependencies for the server binary.
 RUN cargo build --release -p mini-Tank
