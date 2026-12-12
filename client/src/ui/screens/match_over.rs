@@ -19,7 +19,7 @@ pub fn draw(ui: &mut Ui<'_, ()>, app: &AppState, actions: &UiActions) {
                         RoundWinner::Team(_) => "Blue team wins".to_string(),
                         RoundWinner::Draw => "Draw".to_string(),
                     };
-                    widgets::note(ui, &label, theme::GOLD);
+                    widgets::note(ui, &label, theme::RUST);
                 }
                 let wins = view
                     .scores

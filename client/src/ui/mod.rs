@@ -53,6 +53,7 @@ pub fn build(ui: &mut Ui<'_, ()>, app: &AppState, actions: &UiActions) {
         }
         Screen::Login => screens::login::draw(ui, app, actions),
         Screen::Home => screens::home::draw(ui, app, actions),
+        Screen::Play => screens::play::draw(ui, app, actions),
         Screen::Queueing => screens::queueing::draw(ui, app, actions),
         Screen::PrivateRoom => screens::private_room::draw(ui, app, actions),
         Screen::Settings => screens::settings::draw(ui, app, actions),
@@ -125,6 +126,7 @@ mod tests {
             Screen::Boot,
             Screen::Login,
             Screen::Home,
+            Screen::Play,
             Screen::Queueing,
             Screen::PrivateRoom,
             Screen::Settings,

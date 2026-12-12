@@ -35,7 +35,7 @@ fn draw_scoreboard(view: &MatchView) {
     let x = screen_w / 2.0 - width / 2.0;
     let y = 12.0;
 
-    rounded_rect(x, y, width, height, 13.0, alpha(theme::GOLD_DIM, 220));
+    rounded_rect(x, y, width, height, 13.0, alpha(theme::RUST_DIM, 220));
     rounded_rect(
         x + 2.0,
         y + 2.0,
@@ -168,7 +168,7 @@ fn draw_player_chips(app: &AppState, view: &MatchView) {
             .as_ref()
             .is_some_and(|session| session.player_id == info.id);
         if is_me {
-            draw_rectangle_lines(14.0, y, chip_w, 24.0, 1.0, color(theme::GOLD));
+            draw_rectangle_lines(14.0, y, chip_w, 24.0, 1.0, color(theme::RUST));
         }
 
         y += 28.0;
@@ -214,7 +214,7 @@ fn draw_countdown(ticks_remaining: u32) {
     let x = (screen_width() - dims.width) / 2.0;
     let y = screen_height() * 0.44;
 
-    draw_text(&text, x, y, size as f32, color(theme::GOLD));
+    draw_text(&text, x, y, size as f32, color(theme::RUST));
     draw_centered_text("GET READY", y + 34.0, 20, theme::TEXT_DIM);
 }
 
@@ -390,7 +390,7 @@ pub fn draw_reconnecting(app: &AppState) {
         width + 56.0,
         68.0,
         12.0,
-        alpha(theme::GOLD_DIM, 220),
+        alpha(theme::RUST_DIM, 220),
     );
     rounded_rect(
         screen_w / 2.0 - width / 2.0 - 25.0,
@@ -415,7 +415,7 @@ pub fn draw_toasts(app: &AppState) {
     for toast in app.toasts.iter().rev() {
         let width = measure_text(toast, None, 16, 1.0).width;
         rounded_rect(12.0, y - 20.0, width + 22.0, 28.0, 8.0, alpha(theme::PANEL, 235));
-        draw_rectangle(12.0, y - 20.0, 3.0, 28.0, color(theme::GOLD));
+        draw_rectangle(12.0, y - 20.0, 3.0, 28.0, color(theme::RUST));
         draw_text(toast, 24.0, y, 16.0, color(theme::TEXT));
         y -= 34.0;
     }

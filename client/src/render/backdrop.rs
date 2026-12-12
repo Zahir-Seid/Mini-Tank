@@ -49,7 +49,7 @@ pub fn draw() {
     for i in 0..4 {
         let a = corners[i];
         let b = corners[(i + 1) % 4];
-        draw_line(a.0, a.1, b.0, b.1, 2.0, alpha(theme::GOLD, 26));
+        draw_line(a.0, a.1, b.0, b.1, 2.0, alpha(theme::RUST, 26));
     }
 
     draw_vignette(sw, sh);

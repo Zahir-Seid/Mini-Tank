@@ -177,6 +177,56 @@ pub struct ChatLine {
     pub content: String,
 }
 
+/// Top-level game family shown in the Play flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModeFamily {
+    Deathmatch,
+    Ctf,
+}
+
+impl ModeFamily {
+    pub fn label(self) -> &'static str {
+        match self {
+            ModeFamily::Deathmatch => "DEATHMATCH",
+            ModeFamily::Ctf => "CAPTURE THE FLAG",
+        }
+    }
+
+    /// `(server mode, menu label)`. Deathmatch is free-for-all by player
+    /// count; CTF is team-based, so it has no 1v1.
+    pub fn modes(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            ModeFamily::Deathmatch => &[
+                ("classic_2", "1v1"),
+                ("classic_3", "3-player FFA"),
+                ("classic_4", "4-player FFA"),
+            ],
+            ModeFamily::Ctf => &[("ctf_2v2", "2v2"), ("ctf_3v3", "3v3")],
+        }
+    }
+}
+
+/// Human label for a server mode key.
+pub fn mode_label(mode: &str) -> &str {
+    match mode {
+        "classic_2" => "Deathmatch 1v1",
+        "classic_3" => "Deathmatch 3-player",
+        "classic_4" => "Deathmatch 4-player",
+        "ctf_2v2" => "Capture the Flag 2v2",
+        "ctf_3v3" => "Capture the Flag 3v3",
+        other => other,
+    }
+}
+
+/// Menu state for the two-step Play flow.
+#[derive(Debug, Clone, Default)]
+pub struct PlayState {
+    /// None = still choosing the game type.
+    pub family: Option<ModeFamily>,
+    /// Play the chosen mode against bots instead of matchmaking.
+    pub practice: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ChatState {
     pub open: bool,
@@ -239,6 +289,7 @@ pub struct AppState {
     pub conn: ConnState,
     pub login: LoginForm,
     pub lobby: LobbyState,
+    pub play: PlayState,
     pub match_view: Option<MatchView>,
     pub toasts: Vec<String>,
     pub pending: Option<(ReqId, PendingRequest)>,
@@ -278,6 +329,7 @@ impl Default for AppState {
             conn: ConnState::Disconnected,
             login: LoginForm::default(),
             lobby: LobbyState::default(),
+            play: PlayState::default(),
             match_view: None,
             toasts: Vec::new(),
             pending: None,
