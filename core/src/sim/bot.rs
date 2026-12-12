@@ -331,6 +331,60 @@ fn is_enemy(bot: &Player, other: &Player) -> bool {
     other.id != bot.id && other.is_alive() && !(bot.team.is_some() && other.team == bot.team)
 }
 
+/// Is `other` solid traffic for `bot` in `mode`?
+fn solid_tank(bot_id: Uuid, other: &Player, mode: GameMode) -> bool {
+    other.id != bot_id && (other.is_alive() || (mode == GameMode::Classic && other.is_wreck()))
+}
+
+/// Nearest solid tank and whether it is an enemy, for crowd decisions.
+fn nearest_solid_tank(ctx: &BotContext<'_>) -> Option<(Vec2, bool)> {
+    ctx.players
+        .iter()
+        .filter(|other| solid_tank(ctx.bot.id, other, ctx.mode))
+        .min_by(|a, b| {
+            let da = (a.position - ctx.bot.position).length_sq();
+            let db = (b.position - ctx.bot.position).length_sq();
+            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map(|other| (other.position, is_enemy(ctx.bot, other)))
+}
+
+/// Rotate toward `delta` (degrees, signed) using release-driven idle spin.
+/// The spin direction is fixed until a release edge flips it, so when the
+/// current spin turns the wrong way, alternate hold/release to flip it.
+fn turn_toward(ctx: &BotContext<'_>, delta: f32) -> Input {
+    let idle = Input {
+        button: false,
+        press_seq: ctx.bot.last_press_seq,
+    };
+    let want_positive = delta > 0.0;
+    let spinning_positive = ctx.bot.spin_dir > 0;
+    if want_positive == spinning_positive {
+        return idle;
+    }
+    Input {
+        button: !ctx.bot.held,
+        press_seq: ctx.bot.last_press_seq,
+    }
+}
+
+/// Would thrusting along `facing` push into another tank? Tanks that are
+/// moving away are traffic, not blockers; wrecks are solid in Classic.
+fn tank_ahead(ctx: &BotContext<'_>, facing: Vec2) -> bool {
+    let clearance = ctx.tuning.tank_radius * 2.0 + ctx.tuning.bot.tank_margin;
+    ctx.players.iter().any(|other| {
+        if !solid_tank(ctx.bot.id, other, ctx.mode) {
+            return false;
+        }
+        let to_other = other.position - ctx.bot.position;
+        let distance = to_other.length();
+        distance > 0.001
+            && distance < clearance
+            && (to_other * (1.0 / distance)).dot(facing) > 0.5
+            && other.velocity.dot(facing) <= 0.0
+    })
+}
+
 fn nearest_enemy<'a>(bot: &Player, players: &'a [Player]) -> Option<&'a Player> {
     players
         .iter()
@@ -354,6 +408,15 @@ pub fn role_target(ctx: &BotContext<'_>) -> (Role, Vec2) {
         let team = bot.team.unwrap_or(0);
         let my_flag = ctx.flags.iter().find(|flag| flag.team == team);
         let enemy_flag = ctx.flags.iter().find(|flag| flag.team != team);
+
+        // Carrying the enemy flag beats every other duty: bring it home.
+        // (Defending first would make a carrier chase the enemy carrier.)
+        if bot.carrying_flag.is_some() {
+            let base = my_flag
+                .map(|flag| flag.base_position)
+                .unwrap_or(bot.position);
+            return (Role::Return, base);
+        }
 
         if let Some(my_flag) = my_flag {
             match &my_flag.status {
@@ -426,6 +489,14 @@ pub struct BotBrain {
     reaction_until: u64,
     last_target: Option<Uuid>,
     evade_until: u64,
+    /// Last position where the bot made progress, for stuck detection.
+    stuck_anchor: Vec2,
+    /// Consecutive pushing ticks without progress.
+    stuck_ticks: u32,
+    /// Released (idle spin) until this tick to escape a crowd.
+    unstick_until: u64,
+    /// Keep escaping the crowd until this tick, even after contact breaks.
+    disengage_until: u64,
     /// Last steering decision (diagnostics only).
     pub last_steering: SteeringDebug,
 }
@@ -442,6 +513,10 @@ impl BotBrain {
             reaction_until: 0,
             last_target: None,
             evade_until: 0,
+            stuck_anchor: Vec2::ZERO,
+            stuck_ticks: 0,
+            unstick_until: 0,
+            disengage_until: 0,
             last_steering: SteeringDebug::default(),
         }
     }
@@ -480,6 +555,65 @@ impl BotBrain {
         self.path_target
     }
 
+    /// Detect pushing without progress. A jammed bot is released for a few
+    /// ticks so it can turn away from the crowd.
+    fn track_stuck(&mut self, ctx: &BotContext<'_>) {
+        let bots = &ctx.tuning.bot;
+        if !ctx.bot.held {
+            self.stuck_anchor = ctx.bot.position;
+            self.stuck_ticks = 0;
+            return;
+        }
+        if (ctx.bot.position - self.stuck_anchor).length() > bots.stuck_distance {
+            self.stuck_anchor = ctx.bot.position;
+            self.stuck_ticks = 0;
+            return;
+        }
+        self.stuck_ticks += 1;
+        if self.stuck_ticks >= bots.stuck_window_ticks {
+            self.stuck_ticks = 0;
+            self.stuck_anchor = ctx.bot.position;
+            self.unstick_until = ctx.tick + bots.unstick_ticks as u64;
+        }
+    }
+
+    /// While jammed: face away from friendly traffic and back out, but turn
+    /// *toward* an enemy so the combat branch gets a shot. Rotation is steered
+    /// toward the chosen bearing instead of trusting the idle spin direction,
+    /// which depends on the colour slot.
+    fn crowd_input(&self, ctx: &BotContext<'_>, grid: &NavGrid) -> Input {
+        let idle = Input {
+            button: false,
+            press_seq: ctx.bot.last_press_seq,
+        };
+        let Some((blocker, enemy)) = nearest_solid_tank(ctx) else {
+            return idle;
+        };
+
+        let direction = if enemy {
+            blocker - ctx.bot.position
+        } else {
+            ctx.bot.position - blocker
+        };
+        // `angle_deg` is a standard bearing; tank rotation faces it at
+        // rotation = bearing - 90.
+        let desired_rotation = crate::sim::math::wrap_deg(angle_deg(direction) - 90.0);
+        let delta = angle_diff_deg(ctx.bot.rotation_deg, desired_rotation);
+        if !enemy && delta.abs() <= ctx.tuning.rot_step_deg {
+            let facing = forward(ctx.bot.rotation_deg);
+            let ahead = ctx.bot.position + facing * ctx.tuning.bot.hold_clearance;
+            if grid.segment_clear(ctx.bot.position, ahead) && !tank_ahead(ctx, facing) {
+                // Facing away and clear: back out of the crowd.
+                return Input {
+                    button: true,
+                    press_seq: ctx.bot.last_press_seq,
+                };
+            }
+            return idle;
+        }
+        turn_toward(ctx, delta)
+    }
+
     /// Incoming enemy bullets that will pass close in the next few ticks.
     fn threatened(&self, ctx: &BotContext<'_>) -> bool {
         let bots = &ctx.tuning.bot;
@@ -512,6 +646,12 @@ impl BotBrain {
             return idle;
         }
 
+        self.track_stuck(ctx);
+        if ctx.tick < self.unstick_until || ctx.tick < self.disengage_until {
+            // Jammed: steer out of the crowd and back out.
+            return self.crowd_input(ctx, grid);
+        }
+
         // Evade: release so the tank turns away from the incoming line.
         if ctx.tick < self.evade_until {
             return idle;
@@ -539,6 +679,8 @@ impl BotBrain {
         // Hysteresis: once thrusting, tolerate a wider alignment window so
         // the hold is not broken every tick by the zigzagging path.
         let align_factor = bots.approach_tolerance_factor;
+        let facing = forward(ctx.bot.rotation_deg);
+        let tank_blocked = tank_ahead(ctx, facing);
         let mut waypoint = grid.center(self.path.first().copied().unwrap_or(target_cell));
         let mut hold_allowed = false;
         for cell in self.path.iter().take(8) {
@@ -547,8 +689,9 @@ impl BotBrain {
             if candidate.abs() > tolerance * align_factor {
                 continue;
             }
-            let ahead = ctx.bot.position + forward(ctx.bot.rotation_deg) * bots.hold_clearance;
-            let clear = grid.segment_clear(ctx.bot.position, ahead)
+            let ahead = ctx.bot.position + facing * bots.hold_clearance;
+            let clear = !tank_blocked
+                && grid.segment_clear(ctx.bot.position, ahead)
                 && !hazard_on_segment(
                     ctx.obstacles,
                     ctx.bot.position,
@@ -591,7 +734,7 @@ impl BotBrain {
         }
 
         // Steering: hold only when roughly aimed and the way ahead is safe.
-        let ahead = ctx.bot.position + forward(ctx.bot.rotation_deg) * bots.hold_clearance;
+        let ahead = ctx.bot.position + facing * bots.hold_clearance;
         let hazard_gap = ctx
             .obstacles
             .iter()
@@ -622,14 +765,21 @@ impl BotBrain {
             };
         }
 
+        // A tank in the way: turn away and back out instead of pushing.
+        if tank_blocked {
+            // Commit briefly, or pathing turns the bot straight back in.
+            self.disengage_until = ctx.tick + bots.unstick_ticks as u64;
+            return self.crowd_input(ctx, grid);
+        }
+
         // Corner escape: no path cell passed the aligned+safe test, but any
         // safe heading that still points toward the waypoint gets the tank
         // unwedged (collision slides it along the obstacle).
         let to_waypoint = (waypoint - ctx.bot.position).normalized();
-        let facing = forward(ctx.bot.rotation_deg);
         let ahead = ctx.bot.position + facing * bots.hold_clearance;
         if ctx.mode == GameMode::Ctf
             && facing.dot(to_waypoint) > 0.3
+            && !tank_ahead(ctx, facing)
             && grid.segment_clear(ctx.bot.position, ahead)
             && !hazard_on_segment(
                 ctx.obstacles,
@@ -870,6 +1020,139 @@ mod tests {
             ..ctx
         };
         assert_eq!(role_target(&ctx).0, Role::Defend);
+    }
+
+    #[test]
+    fn a_carrier_heads_home_before_defending() {
+        let tuning = Tuning::default();
+        let mut bot = Player::new(
+            Uuid::from_u128(1),
+            "carrier".to_string(),
+            0,
+            Some(0),
+            Vec2::new(640.0, 360.0),
+        );
+        bot.controller = Controller::Bot;
+        bot.carrying_flag = Some(1);
+        let players = vec![bot.clone()];
+        // The bot's own flag is carried by an enemy: defending used to win.
+        let mut flags = vec![
+            Flag::new(0, Vec2::new(100.0, 360.0)),
+            Flag::new(1, Vec2::new(1180.0, 360.0)),
+        ];
+        flags[0].status = FlagStatus::Carried {
+            by_player: Uuid::from_u128(9),
+        };
+        let ctx = BotContext {
+            bot: &bot,
+            players: &players,
+            obstacles: &[],
+            bullets: &[],
+            flags: &flags,
+            mode: GameMode::Ctf,
+            tuning: &tuning,
+            tick: 0,
+        };
+        let (role, target) = role_target(&ctx);
+        assert_eq!(role, Role::Return);
+        assert_eq!(target, Vec2::new(100.0, 360.0), "own flag base");
+    }
+
+    #[test]
+    fn a_tank_ahead_blocks_thrust() {
+        let map = GameMap::by_id(1).expect("map");
+        let tuning = Tuning::default();
+        let bot = bot_at(1, Vec2::new(300.0, 300.0));
+
+        let blocked = vec![bot.clone(), bot_at(2, Vec2::new(330.0, 300.0))];
+        let ctx = context(&bot, &blocked, &map.obstacles, &[], &[], &tuning, 100);
+        assert!(tank_ahead(&ctx, Vec2::new(1.0, 0.0)), "a tank 30px ahead");
+        assert!(!tank_ahead(&ctx, Vec2::new(-1.0, 0.0)), "nothing behind");
+
+        // A tank moving away is traffic, not a blocker.
+        let mut ahead = bot_at(2, Vec2::new(330.0, 300.0));
+        ahead.velocity = Vec2::new(5.0, 0.0);
+        let traffic = vec![bot.clone(), ahead];
+        let ctx = context(&bot, &traffic, &map.obstacles, &[], &[], &tuning, 100);
+        assert!(!tank_ahead(&ctx, Vec2::new(1.0, 0.0)));
+
+        // Beyond the clearance there is no block.
+        let far = vec![bot.clone(), bot_at(2, Vec2::new(360.0, 300.0))];
+        let ctx = context(&bot, &far, &map.obstacles, &[], &[], &tuning, 100);
+        assert!(!tank_ahead(&ctx, Vec2::new(1.0, 0.0)));
+    }
+
+    #[test]
+    fn head_on_bots_break_out_of_a_jam() {
+        let map = GameMap::by_id(1).expect("map");
+        let tuning = Tuning::default();
+        let grid = NavGrid::build(&map, &map.obstacles, &tuning);
+        let mut state = GameState::with_powerups(GameMode::Classic, map, tuning.clone(), 3, false);
+
+        state.add_player(bot_at(1, Vec2::ZERO));
+        state.add_player(bot_at(2, Vec2::ZERO));
+        // Nose to nose in open ground.
+        state.players[0].position = Vec2::new(400.0, 360.0);
+        state.players[0].rotation_deg = 270.0;
+        state.players[1].position = Vec2::new(452.0, 360.0);
+        state.players[1].rotation_deg = 90.0;
+        state.phase = crate::sim::phase::GamePhase::InProgress;
+
+        let mut brains: HashMap<Uuid, BotBrain> = HashMap::new();
+        brains.insert(
+            state.players[0].id,
+            BotBrain::new(state.players[0].id, 11, 0.6),
+        );
+        brains.insert(
+            state.players[1].id,
+            BotBrain::new(state.players[1].id, 22, 0.6),
+        );
+
+        let mut contact_ticks = 0;
+        let mut ticks = 0;
+        for _ in 0..900 {
+            if matches!(state.phase, crate::sim::phase::GamePhase::MatchOver { .. }) {
+                break;
+            }
+            let players = state.players.clone();
+            let bullets = state.bullets.clone();
+            let flags = state.flags.clone();
+            let mut inputs = Vec::new();
+            for bot in players.iter().filter(|player| player.is_bot()) {
+                let brain = brains.get_mut(&bot.id).expect("brain");
+                let ctx = BotContext {
+                    bot,
+                    players: &players,
+                    obstacles: &state.obstacles,
+                    bullets: &bullets,
+                    flags: &flags,
+                    mode: state.mode,
+                    tuning: &tuning,
+                    tick: state.tick,
+                };
+                inputs.push((bot.id, brain.compute_input(&ctx, &grid)));
+            }
+            for (id, input) in inputs {
+                state.queue_input(id, input);
+            }
+            state.step();
+            ticks += 1;
+            if (state.players[0].position - state.players[1].position).length()
+                < tuning.tank_radius * 2.0 + 2.0
+            {
+                contact_ticks += 1;
+            }
+        }
+        let kills = state.players[0].kills + state.players[1].kills;
+        assert!(
+            kills > 0,
+            "head-on bots must resolve the duel instead of locking in contact \
+             ({contact_ticks}/{ticks} ticks in contact)"
+        );
+        assert!(
+            contact_ticks < ticks,
+            "bots stayed welded together for the whole run"
+        );
     }
 
     #[test]

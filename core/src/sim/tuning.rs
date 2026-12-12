@@ -64,6 +64,7 @@ pub struct Tuning {
 
 /// Constants used by the server-side bot brain.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct BotTuning {
     /// Controller skill, 0..=1. Higher skill means a tighter aim tolerance.
@@ -115,6 +116,16 @@ pub struct BotTuning {
     /// Only face an enemy for combat within this distance; farther away the
     /// navigation target wins.
     pub fight_range: f32,
+
+    // ---- crowd handling ----
+    /// Extra clearance kept from other tanks when thrusting.
+    pub tank_margin: f32,
+    /// Ticks of pushing with almost no progress before unsticking.
+    pub stuck_window_ticks: u32,
+    /// Moving less than this over the window counts as stuck.
+    pub stuck_distance: f32,
+    /// Ticks spent released (idle spin) to escape a crowd.
+    pub unstick_ticks: u32,
 }
 
 impl Default for BotTuning {
@@ -143,6 +154,10 @@ impl Default for BotTuning {
             evade_skill_chance: 0.75,
             hazard_margin: 0.0,
             fight_range: 320.0,
+            tank_margin: 4.0,
+            stuck_window_ticks: 45,
+            stuck_distance: 6.0,
+            unstick_ticks: 24,
         }
     }
 }

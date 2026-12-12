@@ -341,7 +341,11 @@
         "evade_base_chance": 0.25,
         "evade_skill_chance": 0.75,
         "hazard_margin": 0.0,
-        "fight_range": 320.0
+        "fight_range": 320.0,
+        "tank_margin": 4.0,
+        "stuck_window_ticks": 45,
+        "stuck_distance": 6.0,
+        "unstick_ticks": 24
       }
     }
   }

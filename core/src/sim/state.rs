@@ -1237,6 +1237,10 @@ fn hash_tuning(h: &mut StateHasher, t: &Tuning) {
     h.f32(t.bot.approach_tolerance_factor);
     h.f32(t.bot.approach_chance);
     h.f32(t.bot.hazard_lookahead);
+    h.f32(t.bot.tank_margin);
+    h.u64(t.bot.stuck_window_ticks as u64);
+    h.f32(t.bot.stuck_distance);
+    h.u64(t.bot.unstick_ticks as u64);
 }
 
 fn hash_phase(h: &mut StateHasher, phase: &GamePhase) {
