@@ -3,6 +3,7 @@
 
 use minitank_client::app::effects;
 use minitank_client::app::{Action, AppState, Effect, Screen, reduce};
+use minitank_client::game::attract::Attract;
 use minitank_client::game::view::TICK_RATE_HZ;
 use minitank_client::input::InputMapper;
 use minitank_client::net::NetClient;
@@ -104,11 +105,17 @@ async fn main() {
     let mut accumulator = 0.0f64;
     let tick_length = 1.0 / TICK_RATE_HZ;
     let mut debug_log_at = 0.0f64;
+    // Self-playing bot match behind the Home menu.
+    let mut attract = Attract::new();
 
     loop {
         let now = get_time();
         let dt = ((now - last_frame) as f64).clamp(0.0, 0.1);
         last_frame = now;
+
+        if matches!(app.screen, Screen::Home) {
+            attract.update(dt);
+        }
 
         let mut actions: Vec<Action> = Vec::new();
 
@@ -176,6 +183,17 @@ async fn main() {
             let camera = Camera::new(screen_width(), screen_height());
             world::draw(view, &camera, app.settings.screen_shake);
             hud::draw_hud(&app);
+        } else if matches!(app.screen, Screen::Home) {
+            // Ambient bot fight, dimmed so it reads as motion behind glass.
+            let camera = Camera::new(screen_width(), screen_height());
+            world::draw(attract.view(), &camera, false);
+            draw_rectangle(
+                0.0,
+                0.0,
+                screen_width(),
+                screen_height(),
+                ply_engine::prelude::MacroquadColor::new(0.04, 0.05, 0.08, 0.8),
+            );
         } else {
             backdrop::draw();
         }
