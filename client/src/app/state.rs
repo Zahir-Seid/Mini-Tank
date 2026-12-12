@@ -277,7 +277,9 @@ pub struct Stats {
 /// The HTTP request currently in flight.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingRequest {
-    Auth { register: bool },
+    Auth {
+        register: bool,
+    },
     Ticket,
     /// Exchanging the refresh token for a new access token.
     Refresh,

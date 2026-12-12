@@ -159,9 +159,7 @@ pub async fn register(
     }
 
     let player_id = dev_player_id(&body.username);
-    Ok(Json(
-        issue_session(&state, player_id, body.username).await?,
-    ))
+    Ok(Json(issue_session(&state, player_id, body.username).await?))
 }
 
 /// Login with username and password
@@ -193,9 +191,7 @@ pub async fn login(
     }
 
     let player_id = dev_player_id(&body.username);
-    Ok(Json(
-        issue_session(&state, player_id, body.username).await?,
-    ))
+    Ok(Json(issue_session(&state, player_id, body.username).await?))
 }
 
 // -------------------------------------------------------

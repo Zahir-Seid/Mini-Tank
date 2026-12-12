@@ -27,7 +27,10 @@ pub struct RefreshSession {
 #[derive(Debug)]
 pub enum Rotated {
     /// A live token was consumed and replaced by `token`.
-    Ok { session: RefreshSession, token: String },
+    Ok {
+        session: RefreshSession,
+        token: String,
+    },
     /// The token had already been rotated; its family was revoked.
     Reused,
     /// Unknown or expired token.
@@ -174,7 +177,9 @@ pub async fn revoke(redis: &mut ConnectionManager, presented: &str) -> AppResult
         .map_err(AppError::Redis)?;
 
     let family = match live {
-        Some(json) => serde_json::from_str::<RefreshSession>(&json)?.family.to_string(),
+        Some(json) => serde_json::from_str::<RefreshSession>(&json)?
+            .family
+            .to_string(),
         // Already rotated: the tombstone still points at the family.
         None => {
             let used: Option<String> = redis::cmd("GET")
@@ -222,6 +227,9 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(hash_token(&a).len(), 64);
         assert_ne!(hash_token(&a), hash_token(&b));
-        assert!(!hash_token(&a).contains(&a), "the raw token must not be stored");
+        assert!(
+            !hash_token(&a).contains(&a),
+            "the raw token must not be stored"
+        );
     }
 }

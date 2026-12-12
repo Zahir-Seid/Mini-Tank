@@ -18,7 +18,11 @@ pub fn draw(ui: &mut Ui<'_, ()>, app: &AppState, actions: &UiActions) {
         widgets::section(ui, "AUDIO");
         for (label, channel, value) in [
             ("Master", VolumeChannel::Master, app.settings.master_volume),
-            ("Effects", VolumeChannel::Effects, app.settings.effects_volume),
+            (
+                "Effects",
+                VolumeChannel::Effects,
+                app.settings.effects_volume,
+            ),
             ("Music", VolumeChannel::Music, app.settings.music_volume),
         ] {
             widgets::button(

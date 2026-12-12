@@ -126,9 +126,13 @@ pub enum Effect {
     },
     Send(ClientMessage),
     /// Exchange the refresh token for a new access token.
-    RefreshToken { refresh_token: String },
+    RefreshToken {
+        refresh_token: String,
+    },
     /// Best-effort server-side revocation on logout.
-    RevokeSession { refresh_token: String },
+    RevokeSession {
+        refresh_token: String,
+    },
     CloseSocket,
     PersistToken(Option<String>),
     /// Exit the process (native only; the web UI hides the option).

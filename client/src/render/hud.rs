@@ -95,8 +95,7 @@ fn draw_centered_entries(entries: &[(String, u32)], center_x: f32, y: f32, size:
         .iter()
         .map(|(text, _)| measure_text(text, None, size, 1.0).width)
         .collect();
-    let total: f32 =
-        widths.iter().sum::<f32>() + gap * entries.len().saturating_sub(1) as f32;
+    let total: f32 = widths.iter().sum::<f32>() + gap * entries.len().saturating_sub(1) as f32;
     let mut x = center_x - total / 2.0;
     for ((text, tint), width) in entries.iter().zip(widths) {
         draw_text(text, x, y, size as f32, color(*tint));
@@ -269,7 +268,12 @@ fn draw_buffs(app: &AppState, view: &MatchView) {
     };
     let tuning = &view.room.tuning;
     let buffs = [
-        ("S", tank.shield_ticks, tuning.shield_max_ticks, theme::ACCENT),
+        (
+            "S",
+            tank.shield_ticks,
+            tuning.shield_max_ticks,
+            theme::ACCENT,
+        ),
         ("R", tank.rapid_ticks, tuning.rapid_ticks, theme::BAD),
         ("M", tank.multi_ticks, tuning.multi_ticks, theme::GOOD),
     ];
@@ -294,10 +298,25 @@ fn draw_buffs(app: &AppState, view: &MatchView) {
         draw_circle_lines(x, y, radius, 2.0, color(tint));
 
         let fraction = (ticks as f32 / max.max(1) as f32).clamp(0.0, 1.0);
-        draw_arc(x, y, 28, radius - 4.0, -90.0, 3.0, 360.0 * fraction, color(tint));
+        draw_arc(
+            x,
+            y,
+            28,
+            radius - 4.0,
+            -90.0,
+            3.0,
+            360.0 * fraction,
+            color(tint),
+        );
 
         let dims = measure_text(label, None, 20, 1.0);
-        draw_text(label, x - dims.width / 2.0, y + 7.0, 20.0, color(theme::TEXT));
+        draw_text(
+            label,
+            x - dims.width / 2.0,
+            y + 7.0,
+            20.0,
+            color(theme::TEXT),
+        );
         let seconds = format!("{:.1}", ticks as f32 / 30.0);
         let dims = measure_text(&seconds, None, 11, 1.0);
         draw_text(
@@ -414,7 +433,14 @@ pub fn draw_toasts(app: &AppState) {
     let mut y = screen_height() - 40.0;
     for toast in app.toasts.iter().rev() {
         let width = measure_text(toast, None, 16, 1.0).width;
-        rounded_rect(12.0, y - 20.0, width + 22.0, 28.0, 8.0, alpha(theme::PANEL, 235));
+        rounded_rect(
+            12.0,
+            y - 20.0,
+            width + 22.0,
+            28.0,
+            8.0,
+            alpha(theme::PANEL, 235),
+        );
         draw_rectangle(12.0, y - 20.0, 3.0, 28.0, color(theme::RUST));
         draw_text(toast, 24.0, y, 16.0, color(theme::TEXT));
         y -= 34.0;

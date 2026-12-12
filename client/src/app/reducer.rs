@@ -1447,8 +1447,7 @@ mod tests {
         reduce(&mut state, Action::OpenPlay);
         reduce(&mut state, Action::TogglePractice);
         let effects = reduce(&mut state, Action::Practice("ctf_2v2".to_string()));
-        let [Effect::Send(ClientMessage::CreatePrivateRoom { mode, map_id })] =
-            effects.as_slice()
+        let [Effect::Send(ClientMessage::CreatePrivateRoom { mode, map_id })] = effects.as_slice()
         else {
             panic!("practice must create a private room, got {effects:?}");
         };

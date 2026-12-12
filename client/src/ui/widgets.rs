@@ -3,8 +3,8 @@
 use ply_engine::prelude::*;
 
 use crate::app::Action;
-use crate::app::action::LoginField;
 use crate::app::AppState;
+use crate::app::action::LoginField;
 use crate::ui::UiActions;
 use crate::ui::theme;
 
@@ -32,10 +32,7 @@ pub fn centered(ui: &mut Ui<'_, ()>, children: impl FnOnce(&mut Ui<'_, ()>)) {
 
 /// Fixed-height empty space.
 pub fn spacer(ui: &mut Ui<'_, ()>, height: f32) {
-    ui.element()
-        .width(grow!())
-        .height(fixed!(height))
-        .empty();
+    ui.element().width(grow!()).height(fixed!(height)).empty();
 }
 
 /// A framed glass card: translucent dark fill, hairline border, stacked
@@ -215,13 +212,7 @@ fn navigation(ui: &mut Ui<'_, ()>, actions: &UiActions, active: Nav) {
             ui.element().width(grow!()).height(grow!()).empty();
             nav_item(ui, "LOG OUT", false, Action::Logout, actions);
             #[cfg(not(target_arch = "wasm32"))]
-            nav_item(
-                ui,
-                "QUIT TO DESKTOP",
-                false,
-                Action::QuitToDesktop,
-                actions,
-            );
+            nav_item(ui, "QUIT TO DESKTOP", false, Action::QuitToDesktop, actions);
         });
 }
 
@@ -360,8 +351,6 @@ pub fn badge(ui: &mut Ui<'_, ()>, label: &str, tint: u32) {
         .corner_radius(11.0)
         .layout(|layout| layout.padding((2, 10, 2, 10)))
         .children(|ui| {
-            ui.text(label, |text| {
-                text.font_size(12).color(theme::BACKGROUND)
-            });
+            ui.text(label, |text| text.font_size(12).color(theme::BACKGROUND));
         });
 }

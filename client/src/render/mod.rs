@@ -31,9 +31,7 @@ pub fn alpha(hex: u32, alpha: u8) -> MacroquadColor {
 
 /// Darken (factor < 1) or lighten (factor > 1) a hex colour.
 pub fn shade(hex: u32, factor: f32) -> MacroquadColor {
-    let channel = |shift: u32| {
-        ((((hex >> shift) & 0xff) as f32) * factor).clamp(0.0, 255.0) as u8
-    };
+    let channel = |shift: u32| ((((hex >> shift) & 0xff) as f32) * factor).clamp(0.0, 255.0) as u8;
     MacroquadColor::from_rgba(channel(16), channel(8), channel(0), 255)
 }
 
