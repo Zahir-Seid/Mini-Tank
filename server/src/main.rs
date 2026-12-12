@@ -136,6 +136,7 @@ fn build_router(state: AppState) -> Router {
 
     let mut router = Router::new()
         // Public routes
+        .route("/health", axum::routing::get(health))
         .nest("/auth", auth::routes(state.clone()))
         .route("/ws", axum::routing::get(ws_handler))
         // Protected routes
@@ -164,6 +165,11 @@ fn build_router(state: AppState) -> Router {
 // ------------------------------------------------------------
 // Entry point
 // ------------------------------------------------------------
+/// Liveness probe for the deployment platform.
+async fn health() -> &'static str {
+    "ok"
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     // Load config
@@ -304,6 +310,25 @@ mod tests {
                 .get("access-control-allow-origin")
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn health_endpoint_is_public() {
+        let Some(state) = state_with(|_| {}).await else {
+            eprintln!("skipping: Redis unavailable");
+            return;
+        };
+        let mut app = build_router(state);
+        let response = app
+            .call(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]

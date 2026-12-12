@@ -13,8 +13,15 @@ use minitank_client::render::{backdrop, hud, logo, world};
 use minitank_client::ui::{self, theme};
 use ply_engine::prelude::*;
 
-/// Dev server. Override at build time for other environments.
-const SERVER_URL: &str = "http://127.0.0.1:3000";
+/// Server base URL: `MINITANK_SERVER_URL` from the environment at runtime, or
+/// baked in at build time (wasm has no runtime env). Falls back to the local
+/// dev server.
+fn server_url() -> String {
+    std::env::var("MINITANK_SERVER_URL")
+        .ok()
+        .or_else(|| option_env!("MINITANK_SERVER_URL").map(str::to_string))
+        .unwrap_or_else(|| "http://127.0.0.1:3000".to_string())
+}
 
 fn window_conf() -> macroquad::conf::Conf {
     macroquad::conf::Conf {
@@ -68,7 +75,7 @@ async fn main() {
     let mut audio = minitank_client::audio::AudioEngine::load().await;
 
     let mut app = AppState::default();
-    let mut net = NetClient::new(SERVER_URL);
+    let mut net = NetClient::new(server_url());
     let mut mapper = InputMapper::default();
 
     // Boot: restore a saved session and settings if storage works.
