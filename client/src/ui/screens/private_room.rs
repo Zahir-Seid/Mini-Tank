@@ -2,7 +2,7 @@
 
 use ply_engine::prelude::*;
 
-use crate::app::state::mode_label;
+use crate::app::state::{map_valid_for, mode_label};
 use crate::app::{Action, AppState};
 use crate::ui::{UiActions, theme, widgets};
 
@@ -75,23 +75,24 @@ pub fn draw(ui: &mut Ui<'_, ()>, app: &AppState, actions: &UiActions) {
             }
 
             widgets::section(ui, "MAP");
-            let maps: &[u8] = if app.private.mode.starts_with("ctf") {
-                &[4, 5]
-            } else {
-                &[1, 2, 3]
-            };
             ui.element()
                 .width(grow!())
                 .height(fit!())
                 .layout(|layout| layout.direction(LeftToRight).gap(8))
                 .children(|ui| {
-                    for map_id in maps {
+                    for map_id in 1..=5u8 {
+                        if !map_valid_for(&app.private.mode, map_id) {
+                            continue;
+                        }
+                        let name = minitank_core::sim::map::GameMap::by_id(map_id)
+                            .map(|map| map.name)
+                            .unwrap_or_else(|| format!("MAP {map_id}"));
                         choice_button(
                             ui,
-                            &format!("MAP {map_id}"),
-                            app.private.map_id == *map_id,
+                            &name,
+                            app.private.map_id == map_id,
                             actions,
-                            Action::PrivateMapChanged(*map_id),
+                            Action::PrivateMapChanged(map_id),
                         );
                     }
                 });

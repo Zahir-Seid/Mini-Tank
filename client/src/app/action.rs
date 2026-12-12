@@ -47,7 +47,7 @@ pub enum Action {
     /// Step back: clear the family, or leave the Play flow.
     BackFromPlay,
     /// Play the chosen mode against bots instead of matchmaking.
-    TogglePractice,
+    SetPractice(bool),
     /// Create a private room and immediately start it with bots.
     Practice(String),
     CancelQueue,

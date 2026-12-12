@@ -10,7 +10,9 @@ use crate::net::conn::ConnState;
 
 use super::action::{Action, Effect, LoginField};
 use super::screen::{ReconnectTarget, Screen};
-use super::state::{AppState, PendingRequest, Session, Settings, Stats, VolumeChannel};
+use super::state::{
+    AppState, PendingRequest, Session, Settings, Stats, VolumeChannel, map_valid_for,
+};
 use minitank_core::sim::state::GameEvent;
 
 pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
@@ -135,8 +137,8 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
             vec![]
         }
-        Action::TogglePractice => {
-            state.play.practice = !state.play.practice;
+        Action::SetPractice(practice) => {
+            state.play.practice = practice;
             vec![]
         }
         Action::Practice(mode) => {
@@ -238,7 +240,9 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             vec![]
         }
         Action::PrivateMapChanged(map_id) => {
-            state.private.map_id = map_id;
+            if map_valid_for(&state.private.mode, map_id) {
+                state.private.map_id = map_id;
+            }
             vec![]
         }
         Action::OpenPrivateRoom => {
@@ -249,6 +253,10 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             if state.session.is_none() || !state.conn.is_open() {
                 state.toast("Not connected - try again in a moment");
                 return vec![];
+            }
+            // Never send a map the mode cannot use (the server would 400).
+            if !map_valid_for(&state.private.mode, state.private.map_id) {
+                state.private.map_id = default_map_for(&state.private.mode);
             }
             state.private.is_host = true;
             state.lobby.in_private_lobby = true;
@@ -1445,7 +1453,7 @@ mod tests {
 
         // Practice follows the chosen mode and its default map.
         reduce(&mut state, Action::OpenPlay);
-        reduce(&mut state, Action::TogglePractice);
+        reduce(&mut state, Action::SetPractice(true));
         let effects = reduce(&mut state, Action::Practice("ctf_2v2".to_string()));
         let [Effect::Send(ClientMessage::CreatePrivateRoom { mode, map_id })] = effects.as_slice()
         else {

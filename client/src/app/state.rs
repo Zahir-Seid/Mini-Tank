@@ -218,6 +218,13 @@ pub fn mode_label(mode: &str) -> &str {
     }
 }
 
+/// A map can be played in `mode` only when its family matches. This mirrors
+/// the server's validation so the client never sends a pair it knows is bad.
+pub fn map_valid_for(mode: &str, map_id: u8) -> bool {
+    let ctf = mode.starts_with("ctf");
+    minitank_core::sim::map::GameMap::by_id(map_id).is_some_and(|map| map.ctf == ctf)
+}
+
 /// Menu state for the two-step Play flow.
 #[derive(Debug, Clone, Default)]
 pub struct PlayState {

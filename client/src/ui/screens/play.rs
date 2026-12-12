@@ -44,7 +44,7 @@ pub fn draw(ui: &mut Ui<'_, ()>, app: &AppState, actions: &UiActions) {
                             ui,
                             "ONLINE",
                             actions,
-                            Action::TogglePractice,
+                            Action::SetPractice(false),
                             if app.play.practice {
                                 theme::BUTTON
                             } else {
@@ -55,7 +55,7 @@ pub fn draw(ui: &mut Ui<'_, ()>, app: &AppState, actions: &UiActions) {
                             ui,
                             "VS BOTS",
                             actions,
-                            Action::TogglePractice,
+                            Action::SetPractice(true),
                             if app.play.practice {
                                 theme::RUST
                             } else {
