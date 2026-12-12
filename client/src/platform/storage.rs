@@ -25,11 +25,7 @@ impl PlatformStorage {
     pub async fn load_token(&self) -> Option<String> {
         match self.storage.load_string(SESSION_KEY).await {
             Ok(Some(token)) if !token.is_empty() => Some(token),
-            Ok(_) => None,
-            Err(error) => {
-                eprintln!("storage: could not read the session token: {error}");
-                None
-            }
+            _ => None,
         }
     }
 

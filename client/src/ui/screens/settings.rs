@@ -40,12 +40,6 @@ pub fn draw(ui: &mut Ui<'_, ()>, app: &AppState, actions: &UiActions) {
             actions,
             Action::ToggleScreenShake,
         );
-        widgets::button(
-            ui,
-            &format!("Debug overlay: {}", on_off(app.settings.debug_overlay)),
-            actions,
-            Action::ToggleDebugSetting,
-        );
         if app.settings.rebinding {
             widgets::note(ui, "Press the new button key...", theme::RUST);
         } else {

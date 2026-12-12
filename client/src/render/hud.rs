@@ -348,52 +348,6 @@ fn draw_hint(app: &AppState) {
 // Overlays
 // ----------------------------------------------------------------------
 
-pub fn draw_debug(app: &AppState, frame_ms: f64) {
-    if !app.debug_overlay {
-        return;
-    }
-    let view = app.match_view.as_ref();
-    let lines = [
-        format!(
-            "screen: {:?}  conn: {}",
-            app.screen.label(),
-            app.conn.label()
-        ),
-        format!(
-            "ping: {}",
-            app.ping
-                .ewma_ms
-                .map(|ms| format!("{ms:.0} ms"))
-                .unwrap_or_else(|| "--".to_string())
-        ),
-        format!("snapshot rate: {:.1}/s", app.stats.rate),
-        format!(
-            "interp depth: {:.1} ticks",
-            view.map(|view| view.interpolation_depth()).unwrap_or(0.0)
-        ),
-        format!("frame: {frame_ms:.1} ms"),
-        format!("last snapshot: {} B", app.stats.last_bytes),
-        format!(
-            "render tick: {:.1} / latest {}",
-            view.map(|view| view.render_tick).unwrap_or(0.0),
-            view.map(|view| view.latest_tick).unwrap_or(0)
-        ),
-        format!(
-            "press_seq: {}  button: {}",
-            app.press_seq, app.last_button.down
-        ),
-        format!(
-            "fx applied: {}",
-            view.map(|view| view.fx.applied).unwrap_or(0)
-        ),
-    ];
-    let mut y = screen_height() - 16.0 - 18.0 * lines.len() as f32;
-    for line in lines {
-        draw_text(&line, 16.0, y, 16.0, color(theme::TEXT_DIM));
-        y += 18.0;
-    }
-}
-
 /// Reconnecting overlay drawn above the world.
 pub fn draw_reconnecting(app: &AppState) {
     if !matches!(app.screen, Screen::Reconnecting { .. }) {

@@ -49,20 +49,11 @@ impl AudioEngine {
     pub async fn load() -> Self {
         let mut sounds = HashMap::new();
         for (kind, path) in FILES {
-            match load_sound(path).await {
-                Ok(sound) => {
-                    sounds.insert(*kind, sound);
-                }
-                Err(error) => eprintln!("audio: could not load {path}: {error:?}"),
+            if let Ok(sound) = load_sound(path).await {
+                sounds.insert(*kind, sound);
             }
         }
-        let music = match load_sound(MUSIC).await {
-            Ok(sound) => Some(sound),
-            Err(error) => {
-                eprintln!("audio: could not load {MUSIC}: {error:?}");
-                None
-            }
-        };
+        let music = load_sound(MUSIC).await.ok();
         Self {
             sounds,
             music,

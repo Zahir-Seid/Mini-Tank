@@ -74,11 +74,8 @@ pub enum Action {
     OpenSettings,
     CycleVolume(VolumeChannel),
     ToggleScreenShake,
-    ToggleDebugSetting,
     BeginRebind,
     KeyCaptured(String),
-
-    // ---- roster ----
     PlayerJoined {
         player_id: uuid::Uuid,
         username: String,
@@ -97,7 +94,6 @@ pub enum Action {
     QuitToDesktop,
     RestartMatch,
 
-    ToggleDebug,
     DismissToasts,
 
     /// An effect runner started an HTTP request.

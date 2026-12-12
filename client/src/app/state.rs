@@ -85,7 +85,6 @@ pub struct Settings {
     pub effects_volume: f32,
     pub music_volume: f32,
     pub screen_shake: bool,
-    pub debug_overlay: bool,
     /// Debug name of the bound key, e.g. "Space".
     pub button_key: String,
     /// Transient: waiting for the next key press.
@@ -99,7 +98,6 @@ impl Default for Settings {
             effects_volume: 0.8,
             music_volume: 0.5,
             screen_shake: true,
-            debug_overlay: false,
             button_key: "Space".to_string(),
             rebinding: false,
         }
@@ -123,7 +121,6 @@ impl Settings {
             "effects_volume": self.effects_volume,
             "music_volume": self.music_volume,
             "screen_shake": self.screen_shake,
-            "debug_overlay": self.debug_overlay,
             "button_key": self.button_key,
         })
         .to_string()
@@ -143,9 +140,6 @@ impl Settings {
         }
         if let Some(flag) = value.get("screen_shake").and_then(|v| v.as_bool()) {
             settings.screen_shake = flag;
-        }
-        if let Some(flag) = value.get("debug_overlay").and_then(|v| v.as_bool()) {
-            settings.debug_overlay = flag;
         }
         if let Some(key) = value.get("button_key").and_then(|v| v.as_str()) {
             settings.button_key = key.to_string();
@@ -317,7 +311,6 @@ pub struct AppState {
     pub storage_available: bool,
     /// If the socket reopens but no room_state arrives by then, the room is gone.
     pub reconnect_deadline: Option<f64>,
-    pub debug_overlay: bool,
     pub last_button: ButtonState,
     /// Esc menu is open.
     pub paused: bool,
@@ -350,7 +343,6 @@ impl Default for AppState {
             stats: Stats::default(),
             storage_available: false,
             reconnect_deadline: None,
-            debug_overlay: false,
             last_button: ButtonState::default(),
             paused: false,
             private: PrivateRoom {

@@ -206,10 +206,6 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                 }),
             ]
         }
-        Action::ToggleDebug => {
-            state.debug_overlay = !state.debug_overlay;
-            vec![]
-        }
         Action::DismissToasts => {
             state.toasts.clear();
             vec![]
@@ -297,7 +293,6 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             if let Some(raw) = raw
                 && let Some(settings) = Settings::from_json(&raw)
             {
-                state.debug_overlay = settings.debug_overlay;
                 state.settings = settings;
             }
             vec![]
@@ -322,11 +317,6 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         Action::ToggleScreenShake => {
             state.settings.screen_shake = !state.settings.screen_shake;
-            vec![Effect::SaveSettings(state.settings.to_json())]
-        }
-        Action::ToggleDebugSetting => {
-            state.settings.debug_overlay = !state.settings.debug_overlay;
-            state.debug_overlay = state.settings.debug_overlay;
             vec![Effect::SaveSettings(state.settings.to_json())]
         }
         Action::BeginRebind => {

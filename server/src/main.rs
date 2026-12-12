@@ -174,7 +174,9 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "minitank=debug,tower_http=debug".into()),
+                // Quiet by default for staging/testers; RUST_LOG=debug brings
+                // the per-tick and HTTP logs back for development.
+                .unwrap_or_else(|_| "warn".into()),
         )
         .init();
 

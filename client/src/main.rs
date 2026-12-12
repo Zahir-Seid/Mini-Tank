@@ -63,21 +63,11 @@ async fn main() {
     static DEFAULT_FONT: FontAsset = FontAsset::Path("assets/fonts/NotoSans-Regular.ttf");
     let mut ply = Ply::<()>::new(&DEFAULT_FONT).await;
 
-    let storage = match PlatformStorage::open().await {
-        Ok(storage) => Some(storage),
-        Err(error) => {
-            println!("storage unavailable: {error}");
-            None
-        }
-    };
+    let storage = PlatformStorage::open().await.ok();
 
-    // F3 toggles the overlay; the env var enables it at startup for smoke runs.
     let mut audio = minitank_client::audio::AudioEngine::load().await;
 
-    let mut app = AppState {
-        debug_overlay: std::env::var("MINITANK_DEBUG").is_ok(),
-        ..Default::default()
-    };
+    let mut app = AppState::default();
     let mut net = NetClient::new(SERVER_URL);
     let mut mapper = InputMapper::default();
 
@@ -104,7 +94,6 @@ async fn main() {
     let mut last_frame = get_time();
     let mut accumulator = 0.0f64;
     let tick_length = 1.0 / TICK_RATE_HZ;
-    let mut debug_log_at = 0.0f64;
     // Self-playing bot match behind the Home menu.
     let mut attract = Attract::new();
     // Cached half-resolution target: upscaling it blurs the ambient fight.
@@ -127,9 +116,6 @@ async fn main() {
                 actions.push(Action::KeyCaptured(format!("{key:?}")));
             }
         } else {
-            if is_key_pressed(KeyCode::F3) {
-                actions.push(Action::ToggleDebug);
-            }
             if is_key_pressed(KeyCode::Escape) {
                 if app.chat.open {
                     actions.push(Action::ToggleChat);
@@ -245,7 +231,6 @@ async fn main() {
         }
         let mut effects = Vec::new();
         for action in ui_actions.drain() {
-            println!("ui action: {action:?}");
             effects.extend(reduce(&mut app, action));
         }
         drain(effects, &mut app, &mut net, storage.as_ref()).await;
@@ -262,22 +247,7 @@ async fn main() {
             audio.unlock();
         }
 
-        hud::draw_debug(&app, dt * 1000.0);
         hud::draw_toasts(&app);
-
-        // Console mirror of the debug overlay, once per second.
-        if app.debug_overlay && now - debug_log_at >= 1.0 {
-            debug_log_at = now;
-            println!(
-                "debug screen={:?} fps={:.0} frame={:.2} ms snap_rate={:.1}/s snap_bytes={} conn={}",
-                app.screen.label(),
-                get_fps(),
-                dt * 1000.0,
-                app.stats.rate,
-                app.stats.last_bytes,
-                app.conn.label()
-            );
-        }
 
         next_frame().await;
     }

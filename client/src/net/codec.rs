@@ -27,14 +27,9 @@ pub fn encode_client(message: &ClientMessage) -> String {
 /// compatibility), malformed messages are reported as `None`.
 pub fn decode_server(text: &str) -> Option<ServerMessage> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
-    match serde_json::from_value::<ServerMessage>(value) {
-        Ok(message) => Some(message),
-        Err(error) if error.to_string().starts_with("unknown variant") => None,
-        Err(error) => {
-            eprintln!("ignoring malformed server message: {error}");
-            None
-        }
-    }
+    // Unknown `type` values and malformed payloads are both dropped silently:
+    // the server is untrusted input, not a reason to print.
+    serde_json::from_value::<ServerMessage>(value).ok()
 }
 
 /// `POST /auth/register` and `POST /auth/login` response.
