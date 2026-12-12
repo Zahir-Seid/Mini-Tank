@@ -2,14 +2,14 @@
 //! input -> net -> reducer -> effects -> render -> UI.
 
 use minitank_client::app::effects;
-use minitank_client::app::{Action, AppState, Effect, reduce};
+use minitank_client::app::{Action, AppState, Effect, Screen, reduce};
 use minitank_client::game::view::TICK_RATE_HZ;
 use minitank_client::input::InputMapper;
 use minitank_client::net::NetClient;
 use minitank_client::platform::storage::PlatformStorage;
 use minitank_client::render::camera::Camera;
-use minitank_client::render::{backdrop, hud, world};
-use minitank_client::ui;
+use minitank_client::render::{backdrop, hud, logo, world};
+use minitank_client::ui::{self, theme};
 use ply_engine::prelude::*;
 
 /// Dev server. Override at build time for other environments.
@@ -186,6 +186,13 @@ async fn main() {
             let mut ui = ply.begin();
             ui::build(&mut ui, &app, &ui_actions);
             ui.show(|_| {}).await;
+        }
+        // The tank emblem sits on top of the navigation glass.
+        if matches!(
+            app.screen,
+            Screen::Home | Screen::Play | Screen::Settings | Screen::PrivateRoom
+        ) {
+            logo::draw(theme::LOGO_X, theme::LOGO_Y, theme::LOGO_SIZE);
         }
         let mut effects = Vec::new();
         for action in ui_actions.drain() {

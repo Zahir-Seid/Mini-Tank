@@ -4,6 +4,7 @@ pub mod backdrop;
 pub mod camera;
 pub mod hud;
 pub mod iso;
+pub mod logo;
 pub mod world;
 
 use ply_engine::prelude::*;

@@ -57,6 +57,9 @@ pub const OVERLAY: UiColor = (5, 6, 9, 150);
 // ---- layout ---------------------------------------------------------
 /// Size of the drawn tank emblem, and the logo row height.
 pub const LOGO_SIZE: f32 = 52.0;
+/// Where the navigation column places the emblem (its top-left corner).
+pub const LOGO_X: f32 = 20.0;
+pub const LOGO_Y: f32 = 22.0;
 
 /// Tank colours by colour slot (Classic FFA).
 pub const TANK_COLORS: [u32; 4] = [0x54E0E8, 0xFF7A5C, 0xB98BFF, 0x6EE787];
