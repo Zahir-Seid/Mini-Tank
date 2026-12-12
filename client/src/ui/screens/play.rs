@@ -6,7 +6,7 @@ use crate::app::{Action, AppState};
 use crate::ui::{UiActions, theme, widgets};
 
 pub fn draw(ui: &mut Ui<'_, ()>, app: &AppState, actions: &UiActions) {
-    widgets::menu_shell(ui, app, actions, widgets::Nav::Play, |ui| {
+    widgets::menu_shell(ui, app, actions, Some(widgets::Nav::Play), |ui| {
         widgets::heading(ui, "PLAY");
         widgets::divider(ui);
 

@@ -23,7 +23,7 @@ fn choice_button(
 }
 
 pub fn draw(ui: &mut Ui<'_, ()>, app: &AppState, actions: &UiActions) {
-    widgets::menu_shell(ui, app, actions, widgets::Nav::PrivateRoom, |ui| {
+    widgets::menu_shell(ui, app, actions, Some(widgets::Nav::PrivateRoom), |ui| {
         widgets::heading(ui, "PRIVATE ROOM");
         widgets::divider(ui);
 

@@ -11,7 +11,7 @@ fn on_off(value: bool) -> &'static str {
 }
 
 pub fn draw(ui: &mut Ui<'_, ()>, app: &AppState, actions: &UiActions) {
-    widgets::menu_shell(ui, app, actions, widgets::Nav::Settings, |ui| {
+    widgets::menu_shell(ui, app, actions, Some(widgets::Nav::Settings), |ui| {
         widgets::heading(ui, "SETTINGS");
         widgets::divider(ui);
 

@@ -139,12 +139,13 @@ pub fn nav_item(
 }
 
 /// The shared menu frame: left navigation column plus a content area with the
-/// account chip on the right.
+/// account chip on the right. `active` is `None` on the landing screen, where
+/// no section has been opened yet.
 pub fn menu_shell(
     ui: &mut Ui<'_, ()>,
     app: &AppState,
     actions: &UiActions,
-    active: Nav,
+    active: Option<Nav>,
     content: impl FnOnce(&mut Ui<'_, ()>),
 ) {
     ui.element()
@@ -169,7 +170,8 @@ pub fn menu_shell(
         });
 }
 
-fn navigation(ui: &mut Ui<'_, ()>, actions: &UiActions, active: Nav) {
+fn navigation(ui: &mut Ui<'_, ()>, actions: &UiActions, active: Option<Nav>) {
+    let is_active = |nav: Nav| active == Some(nav);
     ui.element()
         .width(fixed!(252.0))
         .height(grow!())
@@ -193,18 +195,18 @@ fn navigation(ui: &mut Ui<'_, ()>, actions: &UiActions, active: Nav) {
                     });
                 });
             spacer(ui, 26.0);
-            nav_item(ui, "PLAY", active == Nav::Play, Action::OpenPlay, actions);
+            nav_item(ui, "PLAY", is_active(Nav::Play), Action::OpenPlay, actions);
             nav_item(
                 ui,
                 "PRIVATE ROOM",
-                active == Nav::PrivateRoom,
+                is_active(Nav::PrivateRoom),
                 Action::OpenPrivateRoom,
                 actions,
             );
             nav_item(
                 ui,
                 "SETTINGS",
-                active == Nav::Settings,
+                is_active(Nav::Settings),
                 Action::OpenSettings,
                 actions,
             );
