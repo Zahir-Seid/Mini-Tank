@@ -14,13 +14,7 @@ pub struct Camera {
 impl Camera {
     pub fn new(screen_width: f32, screen_height: f32) -> Self {
         Self {
-            iso: Iso::fit(
-                screen_width,
-                screen_height,
-                WORLD_WIDTH,
-                WORLD_HEIGHT,
-                28.0,
-            ),
+            iso: Iso::fit(screen_width, screen_height, WORLD_WIDTH, WORLD_HEIGHT, 28.0),
         }
     }
 

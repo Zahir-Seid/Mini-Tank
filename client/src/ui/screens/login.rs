@@ -9,7 +9,9 @@ use crate::ui::{UiActions, theme, widgets};
 pub fn draw(ui: &mut Ui<'_, ()>, app: &AppState, actions: &UiActions) {
     widgets::centered(ui, |ui| {
         widgets::panel(ui, 460.0, |ui| {
-            widgets::heading(ui, "MiniTank Arena");
+            widgets::heading(ui, "MINITANK ARENA");
+            widgets::note(ui, "ISOMETRIC TANK BRAWL", theme::RUST);
+            widgets::divider(ui);
             widgets::note(
                 ui,
                 if app.login.register {

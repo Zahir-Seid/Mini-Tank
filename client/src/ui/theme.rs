@@ -1,17 +1,18 @@
 //! Shared palette and sizes.
 //!
-//! Art direction: dark "arena" UI (obsidian panels, gold trim, cyan and ember
-//! accents) with bright, readable gameplay colours. Every tank also carries a
-//! letter or number marker, so colour is never the only signal.
+//! Art direction: rust-red accent over near-black glass, warm off-white text.
+//! World/HUD colours are opaque hex for the macroquad renderer; the UI layers
+//! that need translucency are RGBA tuples that Ply's `Color` accepts directly.
 
 // ---- shell / menus -------------------------------------------------
-pub const BACKGROUND: u32 = 0x0B0E17;
-pub const PANEL: u32 = 0x121828;
-pub const PANEL_LIGHT: u32 = 0x1A2235;
-pub const BUTTON: u32 = 0x223052;
-pub const BUTTON_HOVER: u32 = 0x2E4166;
-pub const GOLD: u32 = 0xD9B25F;
-pub const GOLD_DIM: u32 = 0x6E5A2E;
+pub const BACKGROUND: u32 = 0x0A0C10;
+pub const PANEL: u32 = 0x14161C;
+pub const PANEL_LIGHT: u32 = 0x1D2029;
+pub const BUTTON: u32 = 0x1E1B1C;
+pub const BUTTON_HOVER: u32 = 0x2E2627;
+/// The rust-red accent that replaced the old gold chrome.
+pub const RUST: u32 = 0xC4453A;
+pub const RUST_DIM: u32 = 0x6E2A24;
 
 // ---- text ----------------------------------------------------------
 pub const TEXT: u32 = 0xF3EFE4;
@@ -32,6 +33,33 @@ pub const WRECK: u32 = 0x242A3A;
 pub const SHADOW: u32 = 0x05070C;
 pub const TREAD: u32 = 0x0E1420;
 pub const BARREL: u32 = 0xD8DEEA;
+
+// ---- translucent UI layers (RGBA) ----------------------------------
+pub type UiColor = (u8, u8, u8, u8);
+
+/// Left navigation column: nearly opaque so text stays readable.
+pub const GLASS_DEEP: UiColor = (8, 9, 13, 228);
+/// Content panels floating over the backdrop.
+pub const GLASS: UiColor = (16, 18, 24, 205);
+/// Chips and raised rows.
+pub const GLASS_LIGHT: UiColor = (34, 36, 44, 190);
+/// Hairline border on glass.
+pub const GLASS_BORDER: UiColor = (255, 255, 255, 20);
+/// Inner top highlight that sells the glass edge.
+pub const GLASS_HIGHLIGHT: UiColor = (255, 255, 255, 8);
+/// Selected navigation row.
+pub const NAV_ACTIVE: UiColor = (196, 69, 58, 205);
+/// Hover/soft selection.
+pub const NAV_HOVER: UiColor = (196, 69, 58, 45);
+/// Dim the whole screen behind a modal.
+pub const OVERLAY: UiColor = (5, 6, 9, 150);
+
+// ---- layout ---------------------------------------------------------
+/// Size of the drawn tank emblem, and the logo row height.
+pub const LOGO_SIZE: f32 = 52.0;
+/// Where the navigation column places the emblem (its top-left corner).
+pub const LOGO_X: f32 = 20.0;
+pub const LOGO_Y: f32 = 22.0;
 
 /// Tank colours by colour slot (Classic FFA).
 pub const TANK_COLORS: [u32; 4] = [0x54E0E8, 0xFF7A5C, 0xB98BFF, 0x6EE787];

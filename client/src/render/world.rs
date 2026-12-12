@@ -170,8 +170,7 @@ fn draw_floor(view: &MatchView, camera: &Camera) {
 
     // Apron: the floor plane extended until it covers the whole window, so
     // wide screens never show empty background beside the arena diamond.
-    let (min_x, min_y, max_x, max_y) =
-        camera.visible_world_rect(screen_width(), screen_height());
+    let (min_x, min_y, max_x, max_y) = camera.visible_world_rect(screen_width(), screen_height());
     floor_quad(camera, min_x, min_y, max_x, max_y, shade(theme::FLOOR, 0.7));
     floor_grid(camera, min_x, min_y, max_x, max_y, alpha(theme::GRID, 150));
 
@@ -354,20 +353,8 @@ fn draw_box(
     );
 
     // Visible faces: +x and +y point toward the viewer.
-    quad(
-        (bx, by),
-        (cx, cy),
-        (cx, cy - lift),
-        (bx, by - lift),
-        side_a,
-    );
-    quad(
-        (cx, cy),
-        (dx, dy),
-        (dx, dy - lift),
-        (cx, cy - lift),
-        side_b,
-    );
+    quad((bx, by), (cx, cy), (cx, cy - lift), (bx, by - lift), side_a);
+    quad((cx, cy), (dx, dy), (dx, dy - lift), (cx, cy - lift), side_b);
 
     // Top face.
     quad(
@@ -433,14 +420,7 @@ fn draw_hazard(camera: &Camera, center: Vec2, radius: f32) {
         0.0,
         color(theme::SHADOW),
     );
-    draw_ellipse(
-        cx,
-        cy,
-        rx * 2.0,
-        ry * 2.0,
-        0.0,
-        shade(theme::HAZARD, 0.7),
-    );
+    draw_ellipse(cx, cy, rx * 2.0, ry * 2.0, 0.0, shade(theme::HAZARD, 0.7));
 
     for i in 0..8 {
         let angle = i as f32 * std::f32::consts::TAU / 8.0;
@@ -587,8 +567,18 @@ fn draw_tank(tank: &TankView, view: &MatchView, camera: &Camera) {
         // Rounded tread ends.
         let front_center = offset(center, fwd, side, hull_len, sign * tread_gap);
         let back_center = offset(center, fwd, side, -hull_len, sign * tread_gap);
-        draw_circle(front_center.0, front_center.1, tread_half, color(theme::TREAD));
-        draw_circle(back_center.0, back_center.1, tread_half, color(theme::TREAD));
+        draw_circle(
+            front_center.0,
+            front_center.1,
+            tread_half,
+            color(theme::TREAD),
+        );
+        draw_circle(
+            back_center.0,
+            back_center.1,
+            tread_half,
+            color(theme::TREAD),
+        );
 
         let links = 5;
         for link in 0..links {
@@ -616,11 +606,32 @@ fn draw_tank(tank: &TankView, view: &MatchView, camera: &Camera) {
 
     // Hull outline.
     let outline = shade(tint, 0.45);
-    draw_line(rear_left.0, rear_left.1, front_left.0, front_left.1, 1.5, outline);
-    draw_line(rear_right.0, rear_right.1, front_right.0, front_right.1, 1.5, outline);
+    draw_line(
+        rear_left.0,
+        rear_left.1,
+        front_left.0,
+        front_left.1,
+        1.5,
+        outline,
+    );
+    draw_line(
+        rear_right.0,
+        rear_right.1,
+        front_right.0,
+        front_right.1,
+        1.5,
+        outline,
+    );
     draw_line(front_left.0, front_left.1, nose.0, nose.1, 1.5, outline);
     draw_line(front_right.0, front_right.1, nose.0, nose.1, 1.5, outline);
-    draw_line(rear_left.0, rear_left.1, rear_right.0, rear_right.1, 1.5, outline);
+    draw_line(
+        rear_left.0,
+        rear_left.1,
+        rear_right.0,
+        rear_right.1,
+        1.5,
+        outline,
+    );
 
     // Round turret with a dome highlight.
     let turret = offset(center, fwd, side, radius * 0.08, 0.0);
@@ -827,13 +838,7 @@ fn draw_fx(kind: FxKind, position: Vec2, age: u32, ttl: u32, camera: &Camera) {
                 radius.max(1.0),
                 alpha(theme::BAD, (120.0 * life) as u8),
             );
-            draw_circle_lines(
-                ex,
-                ey - lift,
-                radius.max(1.0),
-                2.0,
-                color(theme::CRATE),
-            );
+            draw_circle_lines(ex, ey - lift, radius.max(1.0), 2.0, color(theme::CRATE));
             draw_circle(
                 ex,
                 ey - lift,
@@ -843,11 +848,7 @@ fn draw_fx(kind: FxKind, position: Vec2, age: u32, ttl: u32, camera: &Camera) {
             for i in 0..6 {
                 let angle = i as f32 * std::f32::consts::TAU / 6.0 + age as f32 * 0.2;
                 let distance = camera.len(4.0 + age as f32 * 2.0);
-                let particle = if i % 2 == 0 {
-                    theme::CRATE
-                } else {
-                    theme::BAD
-                };
+                let particle = if i % 2 == 0 { theme::CRATE } else { theme::BAD };
                 draw_circle(
                     ex + angle.cos() * distance,
                     ey - lift + angle.sin() * distance,
@@ -894,13 +895,7 @@ fn draw_fx(kind: FxKind, position: Vec2, age: u32, ttl: u32, camera: &Camera) {
 // ----------------------------------------------------------------------
 
 /// Fill a screen-space quad with two triangles.
-fn quad(
-    a: (f32, f32),
-    b: (f32, f32),
-    c: (f32, f32),
-    d: (f32, f32),
-    fill: MacroquadColor,
-) {
+fn quad(a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32), fill: MacroquadColor) {
     draw_triangle(vec2(a.0, a.1), vec2(b.0, b.1), vec2(c.0, c.1), fill);
     draw_triangle(vec2(a.0, a.1), vec2(c.0, c.1), vec2(d.0, d.1), fill);
 }

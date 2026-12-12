@@ -1,10 +1,10 @@
-//! Animated menu backdrop: a drifting isometric grid and a vignette. Drawn
-//! behind every non-match screen.
+//! Animated menu backdrop: a drifting isometric grid, a faded tank motif and
+//! a vignette. Drawn behind every non-match screen.
 
 use ply_engine::prelude::*;
 
 use super::camera::{Camera, WORLD_HEIGHT, WORLD_WIDTH};
-use super::{alpha, color, mix};
+use super::{alpha, color, mix, rounded_rect};
 use crate::ui::theme;
 
 pub fn draw() {
@@ -24,10 +24,12 @@ pub fn draw() {
         draw_rectangle(0.0, i as f32 * band_h, sw, band_h, color(hex));
     }
 
+    draw_tank_motif(sw, sh);
+
     // Drifting arena grid.
     let camera = Camera::new(sw, sh);
     let drift = (now * 10.0) % 80.0;
-    let grid = alpha(theme::ACCENT, 14);
+    let grid = alpha(theme::RUST, 13);
 
     let lines_x = ((WORLD_WIDTH + 160.0) / 80.0) as i32;
     for i in 0..=lines_x {
@@ -49,10 +51,80 @@ pub fn draw() {
     for i in 0..4 {
         let a = corners[i];
         let b = corners[(i + 1) % 4];
-        draw_line(a.0, a.1, b.0, b.1, 2.0, alpha(theme::GOLD, 26));
+        draw_line(a.0, a.1, b.0, b.1, 2.0, alpha(theme::RUST, 34));
     }
 
     draw_vignette(sw, sh);
+}
+
+/// A huge, faded tank behind the menu content: the Rust-menu artwork slot,
+/// drawn with our own silhouette.
+fn draw_tank_motif(sw: f32, sh: f32) {
+    let scale = (sw.min(sh) / 760.0).max(0.55);
+    let cx = sw * 0.7;
+    let cy = sh * 0.58;
+
+    // Ground shadow.
+    draw_ellipse(
+        cx,
+        cy + 100.0 * scale,
+        640.0 * scale,
+        220.0 * scale,
+        0.0,
+        alpha(theme::SHADOW, 130),
+    );
+
+    // Tracks with links.
+    for side in [-1.0f32, 1.0] {
+        let tx = cx + side * 190.0 * scale;
+        rounded_rect(
+            tx - 45.0 * scale,
+            cy - 120.0 * scale,
+            90.0 * scale,
+            320.0 * scale,
+            32.0 * scale,
+            alpha(theme::RUST, 16),
+        );
+        for link in 0..7 {
+            let y = cy - 96.0 * scale + link as f32 * 42.0 * scale;
+            draw_line(
+                tx - 32.0 * scale,
+                y,
+                tx + 32.0 * scale,
+                y,
+                2.0 * scale,
+                alpha(theme::RUST, 12),
+            );
+        }
+    }
+
+    // Hull with a pointed nose.
+    let hull = alpha(theme::RUST, 14);
+    draw_rectangle(
+        cx - 145.0 * scale,
+        cy - 110.0 * scale,
+        290.0 * scale,
+        300.0 * scale,
+        hull,
+    );
+    draw_triangle(
+        vec2(cx - 145.0 * scale, cy - 110.0 * scale),
+        vec2(cx + 145.0 * scale, cy - 110.0 * scale),
+        vec2(cx, cy - 210.0 * scale),
+        hull,
+    );
+
+    // Turret and barrel.
+    draw_circle(cx, cy + 10.0 * scale, 100.0 * scale, alpha(theme::RUST, 18));
+    draw_circle(cx, cy + 10.0 * scale, 62.0 * scale, alpha(theme::RUST, 12));
+    draw_line(
+        cx,
+        cy + 10.0 * scale,
+        cx + 260.0 * scale,
+        cy - 150.0 * scale,
+        22.0 * scale,
+        alpha(theme::RUST, 16),
+    );
 }
 
 /// Darken the screen edges in stepped strips.

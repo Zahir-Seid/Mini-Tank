@@ -2,14 +2,15 @@
 //! input -> net -> reducer -> effects -> render -> UI.
 
 use minitank_client::app::effects;
-use minitank_client::app::{Action, AppState, Effect, reduce};
+use minitank_client::app::{Action, AppState, Effect, Screen, reduce};
+use minitank_client::game::attract::Attract;
 use minitank_client::game::view::TICK_RATE_HZ;
 use minitank_client::input::InputMapper;
 use minitank_client::net::NetClient;
 use minitank_client::platform::storage::PlatformStorage;
 use minitank_client::render::camera::Camera;
-use minitank_client::render::{backdrop, hud, world};
-use minitank_client::ui;
+use minitank_client::render::{backdrop, hud, logo, world};
+use minitank_client::ui::{self, theme};
 use ply_engine::prelude::*;
 
 /// Dev server. Override at build time for other environments.
@@ -104,11 +105,19 @@ async fn main() {
     let mut accumulator = 0.0f64;
     let tick_length = 1.0 / TICK_RATE_HZ;
     let mut debug_log_at = 0.0f64;
+    // Self-playing bot match behind the Home menu.
+    let mut attract = Attract::new();
+    // Cached half-resolution target: upscaling it blurs the ambient fight.
+    let mut attract_target: Option<(u32, u32, RenderTarget)> = None;
 
     loop {
         let now = get_time();
         let dt = ((now - last_frame) as f64).clamp(0.0, 0.1);
         last_frame = now;
+
+        if matches!(app.screen, Screen::Home) {
+            attract.update(dt);
+        }
 
         let mut actions: Vec<Action> = Vec::new();
 
@@ -176,6 +185,46 @@ async fn main() {
             let camera = Camera::new(screen_width(), screen_height());
             world::draw(view, &camera, app.settings.screen_shake);
             hud::draw_hud(&app);
+        } else if matches!(app.screen, Screen::Home) {
+            // Ambient bot fight: rendered at half resolution and upscaled so
+            // it reads as a soft, out-of-focus motion behind the glass.
+            let (sw, sh) = (screen_width(), screen_height());
+            let (tw, th) = (((sw * 0.4) as u32).max(1), ((sh * 0.4) as u32).max(1));
+            if attract_target.as_ref().map(|(w, h, _)| (*w, *h)) != Some((tw, th)) {
+                let target = render_target(tw, th);
+                target.texture.set_filter(FilterMode::Linear);
+                attract_target = Some((tw, th, target));
+            }
+            let target = &attract_target.as_ref().expect("just created").2;
+
+            let mut target_camera = Camera2D::from_display_rect(Rect::new(0.0, 0.0, sw, sh));
+            target_camera.render_target = Some(target.clone());
+            set_camera(&target_camera);
+            clear_background(ply_engine::prelude::MacroquadColor::new(
+                0.04, 0.05, 0.08, 1.0,
+            ));
+            world::draw(attract.view(), &Camera::new(sw, sh), false);
+            set_default_camera();
+
+            draw_texture_ex(
+                &target.texture,
+                0.0,
+                0.0,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(sw, sh)),
+                    flip_y: true,
+                    ..Default::default()
+                },
+            );
+            // Light veil: the blur already pushes the fight back.
+            draw_rectangle(
+                0.0,
+                0.0,
+                sw,
+                sh,
+                ply_engine::prelude::MacroquadColor::new(0.04, 0.05, 0.08, 0.35),
+            );
         } else {
             backdrop::draw();
         }
@@ -186,6 +235,13 @@ async fn main() {
             let mut ui = ply.begin();
             ui::build(&mut ui, &app, &ui_actions);
             ui.show(|_| {}).await;
+        }
+        // The tank emblem sits on top of the navigation glass.
+        if matches!(
+            app.screen,
+            Screen::Home | Screen::Play | Screen::Settings | Screen::PrivateRoom
+        ) {
+            logo::draw(theme::LOGO_X, theme::LOGO_Y, theme::LOGO_SIZE);
         }
         let mut effects = Vec::new();
         for action in ui_actions.drain() {

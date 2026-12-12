@@ -177,6 +177,63 @@ pub struct ChatLine {
     pub content: String,
 }
 
+/// Top-level game family shown in the Play flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModeFamily {
+    Deathmatch,
+    Ctf,
+}
+
+impl ModeFamily {
+    pub fn label(self) -> &'static str {
+        match self {
+            ModeFamily::Deathmatch => "DEATHMATCH",
+            ModeFamily::Ctf => "CAPTURE THE FLAG",
+        }
+    }
+
+    /// `(server mode, menu label)`. Deathmatch is free-for-all by player
+    /// count; CTF is team-based, so it has no 1v1.
+    pub fn modes(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            ModeFamily::Deathmatch => &[
+                ("classic_2", "1v1"),
+                ("classic_3", "3-player FFA"),
+                ("classic_4", "4-player FFA"),
+            ],
+            ModeFamily::Ctf => &[("ctf_2v2", "2v2"), ("ctf_3v3", "3v3")],
+        }
+    }
+}
+
+/// Human label for a server mode key.
+pub fn mode_label(mode: &str) -> &str {
+    match mode {
+        "classic_2" => "Deathmatch 1v1",
+        "classic_3" => "Deathmatch 3-player",
+        "classic_4" => "Deathmatch 4-player",
+        "ctf_2v2" => "Capture the Flag 2v2",
+        "ctf_3v3" => "Capture the Flag 3v3",
+        other => other,
+    }
+}
+
+/// A map can be played in `mode` only when its family matches. This mirrors
+/// the server's validation so the client never sends a pair it knows is bad.
+pub fn map_valid_for(mode: &str, map_id: u8) -> bool {
+    let ctf = mode.starts_with("ctf");
+    minitank_core::sim::map::GameMap::by_id(map_id).is_some_and(|map| map.ctf == ctf)
+}
+
+/// Menu state for the two-step Play flow.
+#[derive(Debug, Clone, Default)]
+pub struct PlayState {
+    /// None = still choosing the game type.
+    pub family: Option<ModeFamily>,
+    /// Play the chosen mode against bots instead of matchmaking.
+    pub practice: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ChatState {
     pub open: bool,
@@ -227,7 +284,9 @@ pub struct Stats {
 /// The HTTP request currently in flight.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingRequest {
-    Auth { register: bool },
+    Auth {
+        register: bool,
+    },
     Ticket,
     /// Exchanging the refresh token for a new access token.
     Refresh,
@@ -239,6 +298,7 @@ pub struct AppState {
     pub conn: ConnState,
     pub login: LoginForm,
     pub lobby: LobbyState,
+    pub play: PlayState,
     pub match_view: Option<MatchView>,
     pub toasts: Vec<String>,
     pub pending: Option<(ReqId, PendingRequest)>,
@@ -261,8 +321,6 @@ pub struct AppState {
     pub last_button: ButtonState,
     /// Esc menu is open.
     pub paused: bool,
-    /// Mode selected on Home for quick match / practice.
-    pub selected_mode: String,
     pub private: PrivateRoom,
     pub chat: ChatState,
     pub settings: Settings,
@@ -278,6 +336,7 @@ impl Default for AppState {
             conn: ConnState::Disconnected,
             login: LoginForm::default(),
             lobby: LobbyState::default(),
+            play: PlayState::default(),
             match_view: None,
             toasts: Vec::new(),
             pending: None,
@@ -294,7 +353,6 @@ impl Default for AppState {
             debug_overlay: false,
             last_button: ButtonState::default(),
             paused: false,
-            selected_mode: "classic_2".to_string(),
             private: PrivateRoom {
                 mode: "classic_2".to_string(),
                 map_id: 1,

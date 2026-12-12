@@ -19,7 +19,7 @@ pub fn draw(ui: &mut Ui<'_, ()>, app: &AppState, actions: &UiActions) {
                         RoundWinner::Team(_) => "Blue team wins".to_string(),
                         RoundWinner::Draw => "Draw".to_string(),
                     };
-                    widgets::note(ui, &label, theme::GOLD);
+                    widgets::note(ui, &label, theme::RUST);
                 }
                 let wins = view
                     .scores
@@ -30,8 +30,8 @@ pub fn draw(ui: &mut Ui<'_, ()>, app: &AppState, actions: &UiActions) {
                     .join(" - ");
                 widgets::note(ui, &format!("round wins: {wins}"), theme::TEXT);
             }
-            widgets::button(ui, "Rematch", actions, Action::Rematch);
-            widgets::button(ui, "Leave", actions, Action::LeaveRoom);
+            widgets::button_tinted(ui, "REMATCH", actions, Action::Rematch, theme::RUST);
+            widgets::button(ui, "LEAVE", actions, Action::LeaveRoom);
         });
     });
 }

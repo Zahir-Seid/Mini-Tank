@@ -10,7 +10,9 @@ use crate::net::conn::ConnState;
 
 use super::action::{Action, Effect, LoginField};
 use super::screen::{ReconnectTarget, Screen};
-use super::state::{AppState, PendingRequest, Session, Settings, Stats, VolumeChannel};
+use super::state::{
+    AppState, PendingRequest, Session, Settings, Stats, VolumeChannel, map_valid_for,
+};
 use minitank_core::sim::state::GameEvent;
 
 pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
@@ -118,7 +120,28 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
             effects
         }
-        Action::Practice => {
+        Action::OpenPlay => {
+            state.play.family = None;
+            state.screen = Screen::Play;
+            vec![]
+        }
+        Action::SelectFamily(family) => {
+            state.play.family = Some(family);
+            vec![]
+        }
+        Action::BackFromPlay => {
+            if state.play.family.is_some() {
+                state.play.family = None;
+            } else {
+                state.screen = Screen::Home;
+            }
+            vec![]
+        }
+        Action::SetPractice(practice) => {
+            state.play.practice = practice;
+            vec![]
+        }
+        Action::Practice(mode) => {
             if state.session.is_none() {
                 return vec![];
             }
@@ -127,12 +150,15 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                 return vec![];
             }
             state.lobby.practice = true;
-            // Practice is always the four-seat room so the host plays against
-            // three bots, not a single 1v1 opponent.
+            let map_id = default_map_for(&mode);
             vec![Effect::Send(ClientMessage::CreatePrivateRoom {
-                mode: "classic_4".to_string(),
-                map_id: 1,
+                mode,
+                map_id,
             })]
+        }
+        Action::BackToMenu => {
+            state.screen = Screen::Home;
+            vec![]
         }
         Action::CancelQueue => {
             state.lobby.queued = false;
@@ -204,10 +230,6 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             vec![]
         }
 
-        Action::SelectMode(mode) => {
-            state.selected_mode = mode;
-            vec![]
-        }
         Action::PrivateCodeChanged(code) => {
             state.private.join_code = code;
             vec![]
@@ -218,7 +240,9 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             vec![]
         }
         Action::PrivateMapChanged(map_id) => {
-            state.private.map_id = map_id;
+            if map_valid_for(&state.private.mode, map_id) {
+                state.private.map_id = map_id;
+            }
             vec![]
         }
         Action::OpenPrivateRoom => {
@@ -229,6 +253,10 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             if state.session.is_none() || !state.conn.is_open() {
                 state.toast("Not connected - try again in a moment");
                 return vec![];
+            }
+            // Never send a map the mode cannot use (the server would 400).
+            if !map_valid_for(&state.private.mode, state.private.map_id) {
+                state.private.map_id = default_map_for(&state.private.mode);
             }
             state.private.is_host = true;
             state.lobby.in_private_lobby = true;
@@ -291,10 +319,6 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         }
         Action::OpenSettings => {
             state.screen = Screen::Settings;
-            vec![]
-        }
-        Action::CloseSettings => {
-            state.screen = Screen::Home;
             vec![]
         }
         Action::CycleVolume(channel) => {
@@ -1387,7 +1411,7 @@ mod tests {
     #[test]
     fn practice_creates_a_room_then_starts_it() {
         let mut state = logged_in();
-        let effects = reduce(&mut state, Action::Practice);
+        let effects = reduce(&mut state, Action::Practice("classic_4".to_string()));
         let [Effect::Send(ClientMessage::CreatePrivateRoom { mode, map_id })] = effects.as_slice()
         else {
             panic!("practice must create a private room, got {effects:?}");
@@ -1407,6 +1431,36 @@ mod tests {
             effects.as_slice(),
             [Effect::Send(ClientMessage::StartRoom)]
         ));
+    }
+
+    #[test]
+    fn play_flow_picks_family_then_mode() {
+        use crate::app::state::ModeFamily;
+
+        let mut state = logged_in();
+        reduce(&mut state, Action::OpenPlay);
+        assert_eq!(state.screen, Screen::Play);
+        assert_eq!(state.play.family, None);
+
+        reduce(&mut state, Action::SelectFamily(ModeFamily::Ctf));
+        assert_eq!(state.play.family, Some(ModeFamily::Ctf));
+
+        // Back once clears the family, twice leaves the flow.
+        reduce(&mut state, Action::BackFromPlay);
+        assert!(state.play.family.is_none());
+        reduce(&mut state, Action::BackFromPlay);
+        assert_eq!(state.screen, Screen::Home);
+
+        // Practice follows the chosen mode and its default map.
+        reduce(&mut state, Action::OpenPlay);
+        reduce(&mut state, Action::SetPractice(true));
+        let effects = reduce(&mut state, Action::Practice("ctf_2v2".to_string()));
+        let [Effect::Send(ClientMessage::CreatePrivateRoom { mode, map_id })] = effects.as_slice()
+        else {
+            panic!("practice must create a private room, got {effects:?}");
+        };
+        assert_eq!(mode, "ctf_2v2");
+        assert_eq!(*map_id, 4);
     }
 
     #[test]

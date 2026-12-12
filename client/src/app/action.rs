@@ -5,7 +5,7 @@ use minitank_core::protocol::messages::ClientMessage;
 use crate::input::ButtonState;
 use crate::net::client::{NetEvent, ReqId};
 
-use super::state::{PendingRequest, VolumeChannel};
+use super::state::{ModeFamily, PendingRequest, VolumeChannel};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginField {
@@ -40,11 +40,19 @@ pub enum Action {
     Logout,
 
     QuickMatch(String),
+    /// Open the two-step Play flow.
+    OpenPlay,
+    /// Step one of the Play flow: Deathmatch or CTF.
+    SelectFamily(ModeFamily),
+    /// Step back: clear the family, or leave the Play flow.
+    BackFromPlay,
+    /// Play the chosen mode against bots instead of matchmaking.
+    SetPractice(bool),
     /// Create a private room and immediately start it with bots.
-    Practice,
+    Practice(String),
     CancelQueue,
-    /// Home mode picker (classic_2/3/4).
-    SelectMode(String),
+    /// Leave the current menu section for Home.
+    BackToMenu,
 
     // ---- private rooms ----
     PrivateCodeChanged(String),
@@ -64,7 +72,6 @@ pub enum Action {
     // ---- settings ----
     SettingsLoaded(Option<String>),
     OpenSettings,
-    CloseSettings,
     CycleVolume(VolumeChannel),
     ToggleScreenShake,
     ToggleDebugSetting,
@@ -119,9 +126,13 @@ pub enum Effect {
     },
     Send(ClientMessage),
     /// Exchange the refresh token for a new access token.
-    RefreshToken { refresh_token: String },
+    RefreshToken {
+        refresh_token: String,
+    },
     /// Best-effort server-side revocation on logout.
-    RevokeSession { refresh_token: String },
+    RevokeSession {
+        refresh_token: String,
+    },
     CloseSocket,
     PersistToken(Option<String>),
     /// Exit the process (native only; the web UI hides the option).

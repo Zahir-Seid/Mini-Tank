@@ -16,13 +16,7 @@ pub struct Iso {
 
 impl Iso {
     /// Fit a `world_w` x `world_h` arena into the screen with a margin.
-    pub fn fit(
-        screen_w: f32,
-        screen_h: f32,
-        world_w: f32,
-        world_h: f32,
-        margin: f32,
-    ) -> Self {
+    pub fn fit(screen_w: f32, screen_h: f32, world_w: f32, world_h: f32, margin: f32) -> Self {
         // Projected span of the whole rectangle: width (w + h) * k,
         // height (w + h) * k / 2.
         let span = (world_w + world_h).max(1.0);

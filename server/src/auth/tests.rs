@@ -67,8 +67,12 @@ async fn refresh_tokens_rotate_and_reuse_revokes_the_family() {
         .await
         .expect("first token issued");
 
-    let Rotated::Ok { session, token: second } =
-        refresh::rotate(&mut redis, &first, 60).await.expect("rotate")
+    let Rotated::Ok {
+        session,
+        token: second,
+    } = refresh::rotate(&mut redis, &first, 60)
+        .await
+        .expect("rotate")
     else {
         panic!("a live token must rotate");
     };
@@ -77,12 +81,16 @@ async fn refresh_tokens_rotate_and_reuse_revokes_the_family() {
 
     // Presenting the already-rotated token is reuse: the family is revoked.
     assert!(matches!(
-        refresh::rotate(&mut redis, &first, 60).await.expect("reuse"),
+        refresh::rotate(&mut redis, &first, 60)
+            .await
+            .expect("reuse"),
         Rotated::Reused
     ));
     assert!(
         matches!(
-            refresh::rotate(&mut redis, &second, 60).await.expect("after reuse"),
+            refresh::rotate(&mut redis, &second, 60)
+                .await
+                .expect("after reuse"),
             Rotated::Invalid
         ),
         "the rotated descendant must die with its family"
@@ -94,11 +102,15 @@ async fn refresh_tokens_rotate_and_reuse_revokes_the_family() {
         .expect("third token issued");
     refresh::revoke(&mut redis, &third).await.expect("revoked");
     assert!(matches!(
-        refresh::rotate(&mut redis, &third, 60).await.expect("after logout"),
+        refresh::rotate(&mut redis, &third, 60)
+            .await
+            .expect("after logout"),
         Rotated::Invalid
     ));
     // Logging out twice is a no-op, not an error.
-    refresh::revoke(&mut redis, &third).await.expect("idempotent");
+    refresh::revoke(&mut redis, &third)
+        .await
+        .expect("idempotent");
 }
 
 #[test]
