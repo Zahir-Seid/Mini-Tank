@@ -65,6 +65,11 @@ impl JwtService {
                 _ => AppError::InvalidToken,
             })
     }
+
+    /// Lifetime of a freshly issued access token.
+    pub fn expires_in_secs(&self) -> u64 {
+        self.expiry_hours * 3600
+    }
 }
 
 fn current_timestamp() -> u64 {

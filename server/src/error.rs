@@ -18,6 +18,9 @@ pub enum AppError {
     #[error("Invalid token")]
     InvalidToken,
 
+    #[error("Invalid or expired refresh token")]
+    InvalidRefreshToken,
+
     #[error("Unauthorized")]
     Unauthorized,
 
@@ -95,6 +98,7 @@ impl IntoResponse for AppError {
             AppError::InvalidCredentials => StatusCode::UNAUTHORIZED,
             AppError::TokenExpired => StatusCode::UNAUTHORIZED,
             AppError::InvalidToken => StatusCode::UNAUTHORIZED,
+            AppError::InvalidRefreshToken => StatusCode::UNAUTHORIZED,
             AppError::Unauthorized => StatusCode::FORBIDDEN,
             AppError::MissingAuth => StatusCode::UNAUTHORIZED,
             AppError::InvalidState => StatusCode::CONFLICT,

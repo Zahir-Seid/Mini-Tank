@@ -7,6 +7,8 @@ pub struct Config {
     pub port: u16,
     pub jwt_secret: String,
     pub jwt_expiry_hours: u64,
+    /// Lifetime of a refresh token (and its rotated descendants).
+    pub refresh_token_ttl_days: u64,
     pub redis_url: String,
     pub tick_rate_hz: u64,
     /// Countdown before each round starts, in seconds.
@@ -42,6 +44,9 @@ impl Config {
                 .map_err(|_| anyhow::anyhow!("JWT_SECRET must be set"))?,
             jwt_expiry_hours: env::var("JWT_EXPIRY_HOURS")
                 .unwrap_or_else(|_| "24".to_string())
+                .parse()?,
+            refresh_token_ttl_days: env::var("REFRESH_TOKEN_TTL_DAYS")
+                .unwrap_or_else(|_| "7".to_string())
                 .parse()?,
             redis_url: env::var("REDIS_URL")
                 .unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string()),
@@ -99,6 +104,11 @@ impl Config {
         1000 / self.tick_rate_hz.max(1)
     }
 
+    /// Refresh-token lifetime in seconds.
+    pub fn refresh_token_ttl_secs(&self) -> u64 {
+        self.refresh_token_ttl_days * 24 * 3600
+    }
+
     pub fn max_players_for(&self, mode: &str) -> Option<usize> {
         match mode {
             "classic_2" => Some(self.max_players_classic_2),
@@ -143,6 +153,7 @@ mod tests {
             port: 3000,
             jwt_secret: "x".repeat(32),
             jwt_expiry_hours: 24,
+            refresh_token_ttl_days: 7,
             redis_url: "redis://127.0.0.1:6379".into(),
             tick_rate_hz: 30,
             countdown_secs: 5,

@@ -214,7 +214,6 @@ fn draw_countdown(ticks_remaining: u32) {
     let x = (screen_width() - dims.width) / 2.0;
     let y = screen_height() * 0.44;
 
-    draw_text(&text, x + 3.0, y + 3.0, size as f32, alpha(theme::GOLD, 40));
     draw_text(&text, x, y, size as f32, color(theme::GOLD));
     draw_centered_text("GET READY", y + 34.0, 20, theme::TEXT_DIM);
 }
@@ -225,15 +224,6 @@ fn draw_big_banner(title: &str, subtitle: &str, tint: u32) {
     let x = (screen_width() - dims.width) / 2.0;
     let y = screen_height() * 0.42;
 
-    for (dx, dy) in [(2.0, 2.0), (-2.0, 2.0), (2.0, -2.0), (-2.0, -2.0)] {
-        draw_text(
-            title,
-            x + dx,
-            y + dy,
-            size as f32,
-            alpha(tint, 60),
-        );
-    }
     draw_text(title, x, y, size as f32, color(tint));
     draw_centered_text(subtitle, y + 32.0, 22, theme::TEXT);
 }

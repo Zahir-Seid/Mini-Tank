@@ -51,6 +51,8 @@ pub struct AppState {
     paths(
         auth::handlers::register,
         auth::handlers::login,
+        auth::handlers::refresh,
+        auth::handlers::logout,
         auth::handlers::ws_ticket,
         matchmaking::handler::join_queue,
         matchmaking::handler::leave_queue,
@@ -62,6 +64,9 @@ pub struct AppState {
             auth::handlers::RegisterRequest,
             auth::handlers::LoginRequest,
             auth::handlers::AuthResponse,
+            auth::handlers::TokenResponse,
+            auth::handlers::RefreshRequest,
+            auth::handlers::LogoutRequest,
             auth::handlers::WsTicketResponse,
             matchmaking::handler::JoinQueueRequest,
             matchmaking::handler::JoinQueueResponse,

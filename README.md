@@ -49,6 +49,9 @@ The server is locked down by default:
 
 - `JWT_SECRET` is required. Release builds refuse to start unless it is at
   least 32 characters and different from the `.env.example` value.
+- Access tokens are short-lived JWTs; refresh tokens rotate on use and are
+  stored hashed in Redis (`REFRESH_TOKEN_TTL_DAYS`, default 7). Reusing a
+  rotated token revokes its whole family.
 - Redis should run with `requirepass` and must not be exposed publicly. Set
   `REDIS_URL=redis://:<password>@host:6379`.
 - CORS is an allowlist. `CORS_ORIGINS=https://a.example,https://b.example`

@@ -5,7 +5,7 @@ use minitank_core::protocol::messages::{ClientMessage, ServerMessage};
 use crate::audio::Sound;
 use crate::game::view::MatchView;
 use crate::net::client::NetEvent;
-use crate::net::codec::{AuthResponse, WsTicket};
+use crate::net::codec::{AuthResponse, TokenPair, WsTicket};
 use crate::net::conn::ConnState;
 
 use super::action::{Action, Effect, LoginField};
@@ -18,17 +18,22 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         Action::StorageLoaded(token) => {
             state.storage_available = true;
             match token {
-                Some(token) => {
-                    state.session = Some(Session {
-                        token,
-                        ..Session::default()
-                    });
-                    state.conn = ConnState::FetchingTicket;
-                    state.screen = Screen::Reconnecting {
-                        return_to: ReconnectTarget::Home,
-                    };
-                    vec![Effect::FetchTicket]
-                }
+                Some(raw) => match Session::from_storage(&raw) {
+                    Some(session) => {
+                        state.session = Some(session);
+                        state.conn = ConnState::FetchingTicket;
+                        state.refresh_attempted = false;
+                        state.screen = Screen::Reconnecting {
+                            return_to: ReconnectTarget::Home,
+                        };
+                        vec![Effect::FetchTicket]
+                    }
+                    None => {
+                        // The saved session is unreadable: start clean.
+                        state.screen = Screen::Login;
+                        vec![Effect::PersistToken(None)]
+                    }
+                },
                 None => {
                     state.screen = Screen::Login;
                     vec![]
@@ -74,12 +79,23 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
             }
         }
         Action::Logout => {
+            let refresh_token = state
+                .session
+                .as_ref()
+                .and_then(|session| session.refresh_token.clone());
             state.session = None;
             state.match_view = None;
             state.lobby = Default::default();
             state.conn = ConnState::Disconnected;
+            state.pending = None;
+            state.refresh_attempted = false;
             state.screen = Screen::Login;
-            vec![Effect::CloseSocket, Effect::PersistToken(None)]
+            let mut effects = vec![Effect::CloseSocket, Effect::PersistToken(None)];
+            // Revoke last: closing the socket cancels in-flight HTTP requests.
+            if let Some(refresh_token) = refresh_token {
+                effects.push(Effect::RevokeSession { refresh_token });
+            }
+            effects
         }
 
         Action::QuickMatch(mode) => {
@@ -111,9 +127,11 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
                 return vec![];
             }
             state.lobby.practice = true;
+            // Practice is always the four-seat room so the host plays against
+            // three bots, not a single 1v1 opponent.
             vec![Effect::Send(ClientMessage::CreatePrivateRoom {
-                mode: state.selected_mode.clone(),
-                map_id: default_map_for(&state.selected_mode),
+                mode: "classic_4".to_string(),
+                map_id: 1,
             })]
         }
         Action::CancelQueue => {
@@ -396,15 +414,18 @@ fn reduce_http_ok(state: &mut AppState, id: crate::net::client::ReqId, body: &[u
         PendingRequest::Auth { .. } => match serde_json::from_slice::<AuthResponse>(body) {
             Ok(auth) => {
                 state.session = Some(Session {
-                    token: auth.token.clone(),
+                    token: auth.access_token,
+                    refresh_token: Some(auth.refresh_token),
                     player_id: auth.player_id,
                     username: auth.username,
                 });
+                state.refresh_attempted = false;
                 state.login.password.clear();
                 state.login.error = None;
                 state.conn = ConnState::FetchingTicket;
                 state.screen = Screen::Home;
-                vec![Effect::PersistToken(Some(auth.token)), Effect::FetchTicket]
+                let persisted = state.session.as_ref().map(Session::to_storage);
+                vec![Effect::PersistToken(persisted), Effect::FetchTicket]
             }
             Err(error) => {
                 state.login.error = Some(format!("Bad server response ({error})"));
@@ -413,6 +434,8 @@ fn reduce_http_ok(state: &mut AppState, id: crate::net::client::ReqId, body: &[u
         },
         PendingRequest::Ticket => match serde_json::from_slice::<WsTicket>(body) {
             Ok(ticket) => {
+                // The access token worked: a future expiry may refresh again.
+                state.refresh_attempted = false;
                 state.conn = ConnState::Connecting;
                 vec![Effect::Connect {
                     ticket: ticket.ticket,
@@ -422,6 +445,22 @@ fn reduce_http_ok(state: &mut AppState, id: crate::net::client::ReqId, body: &[u
                 state.toast(format!("Bad ticket response ({error})"));
                 state.conn.on_lost(state.now);
                 vec![]
+            }
+        },
+        PendingRequest::Refresh => match serde_json::from_slice::<TokenPair>(body) {
+            Ok(pair) => {
+                let Some(session) = &mut state.session else {
+                    return vec![];
+                };
+                session.token = pair.access_token;
+                session.refresh_token = Some(pair.refresh_token);
+                let persisted = state.session.as_ref().map(Session::to_storage);
+                // Retry the request that hit the expired access token.
+                vec![Effect::PersistToken(persisted), Effect::FetchTicket]
+            }
+            Err(error) => {
+                state.toast(format!("Bad refresh response ({error})"));
+                end_session(state)
             }
         },
     }
@@ -444,31 +483,57 @@ fn reduce_http_err(
     match status {
         Some(401) => {
             if matches!(pending, PendingRequest::Ticket) {
-                state.session = None;
-                state.conn = ConnState::Disconnected;
-                state.screen = Screen::Login;
-                state.toast("Session expired - log in again");
-                vec![Effect::PersistToken(None)]
+                // The access token expired. Refresh once; a second 401 for
+                // the same expiry ends the session instead of looping.
+                if !state.refresh_attempted
+                    && let Some(refresh_token) = state
+                        .session
+                        .as_ref()
+                        .and_then(|session| session.refresh_token.clone())
+                {
+                    state.refresh_attempted = true;
+                    return vec![Effect::RefreshToken { refresh_token }];
+                }
+                end_session(state)
+            } else if matches!(pending, PendingRequest::Refresh) {
+                // The refresh token itself is expired or revoked.
+                end_session(state)
             } else {
                 state.login.error = Some("Invalid username or password".to_string());
                 vec![]
             }
         }
         Some(429) => {
+            retry_after_transient(state, &pending);
             state.toast("Too many requests - slow down a little");
             vec![]
         }
         Some(503) => {
+            retry_after_transient(state, &pending);
             state.toast("Server is busy - try again shortly");
             vec![]
         }
         _ => {
-            if matches!(pending, PendingRequest::Ticket) {
-                state.conn.on_lost(state.now);
-            }
+            retry_after_transient(state, &pending);
             state.toast(format!("Request failed: {message}"));
             vec![]
         }
+    }
+}
+
+/// A failed ticket/refresh request must not strand the client: let the
+/// connection state machine schedule the next attempt.
+fn retry_after_transient(state: &mut AppState, pending: &PendingRequest) {
+    match pending {
+        PendingRequest::Ticket => {
+            state.conn.on_lost(state.now);
+        }
+        PendingRequest::Refresh => {
+            // The next ticket 401 may refresh again.
+            state.refresh_attempted = false;
+            state.conn.on_lost(state.now);
+        }
+        PendingRequest::Auth { .. } => {}
     }
 }
 
@@ -523,6 +588,11 @@ fn reduce_server(state: &mut AppState, message: ServerMessage, bytes: usize) -> 
                 state.stats.last_bytes = bytes;
                 if view.is_match_over() {
                     state.screen = Screen::MatchOver;
+                } else if matches!(state.screen, Screen::MatchOver) {
+                    // A rematch restarts the match without a new room_state:
+                    // the next snapshot's phase is what closes the results
+                    // panel.
+                    state.screen = Screen::Match;
                 }
             }
             vec![]
@@ -618,10 +688,23 @@ fn sounds_for_events(events: &[GameEvent]) -> Vec<Sound> {
         .collect()
 }
 
+/// Drop the session and send the user back to Login. Used when the access
+/// token cannot be refreshed (or the refresh token is gone too).
+fn end_session(state: &mut AppState) -> Vec<Effect> {
+    state.session = None;
+    state.refresh_attempted = false;
+    state.pending = None;
+    state.conn = ConnState::Disconnected;
+    state.screen = Screen::Login;
+    state.toast("Session expired - log in again");
+    vec![Effect::PersistToken(None)]
+}
+
 fn reduce_server_error(state: &mut AppState, code: u16, message: &str) -> Vec<Effect> {
     match code {
         401 => {
             state.session = None;
+            state.refresh_attempted = false;
             state.conn = ConnState::Disconnected;
             state.screen = Screen::Login;
             vec![Effect::PersistToken(None), Effect::CloseSocket]
@@ -762,6 +845,7 @@ mod tests {
     use crate::input::ButtonState;
     use crate::net::client::HttpError;
     use minitank_core::protocol::messages::ServerMessage;
+    use minitank_core::sim::phase::{GamePhase, RoundWinner};
 
     fn fixture(name: &str) -> ServerMessage {
         let path = format!(
@@ -822,7 +906,14 @@ mod tests {
                 request: PendingRequest::Auth { register: false },
             },
         );
-        let body = serde_json::json!({"token":"jwt","player_id":"11111111-1111-1111-1111-111111111111","username":"alice"}).to_string();
+        let body = serde_json::json!({
+            "access_token":"jwt",
+            "refresh_token":"refresh",
+            "expires_in":900,
+            "player_id":"11111111-1111-1111-1111-111111111111",
+            "username":"alice"
+        })
+        .to_string();
         let effects = reduce(
             &mut state,
             Action::Net(NetEvent::HttpOk(
@@ -830,10 +921,102 @@ mod tests {
                 body.into_bytes(),
             )),
         );
-        assert_eq!(state.session.as_ref().unwrap().username, "alice");
+        let session = state.session.as_ref().unwrap();
+        assert_eq!(session.username, "alice");
+        assert_eq!(session.refresh_token.as_deref(), Some("refresh"));
         assert_eq!(state.screen, Screen::Home);
         assert!(matches!(effects[0], Effect::PersistToken(Some(_))));
         assert!(matches!(effects[1], Effect::FetchTicket));
+    }
+
+    #[test]
+    fn expired_access_token_refreshes_once_then_logs_out() {
+        let mut state = logged_in();
+        state.session.as_mut().unwrap().refresh_token = Some("refresh-1".to_string());
+
+        state.pending = Some((crate::net::client::ReqId(20), PendingRequest::Ticket));
+        let effects = reduce(
+            &mut state,
+            Action::Net(NetEvent::HttpErr(
+                crate::net::client::ReqId(20),
+                HttpError {
+                    status: Some(401),
+                    message: "expired".to_string(),
+                },
+            )),
+        );
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::RefreshToken { refresh_token }] if refresh_token == "refresh-1"
+        ));
+        assert!(state.refresh_attempted);
+
+        // A second 401 before the ticket succeeds must not refresh again.
+        state.pending = Some((crate::net::client::ReqId(21), PendingRequest::Ticket));
+        let effects = reduce(
+            &mut state,
+            Action::Net(NetEvent::HttpErr(
+                crate::net::client::ReqId(21),
+                HttpError {
+                    status: Some(401),
+                    message: "expired".to_string(),
+                },
+            )),
+        );
+        assert!(matches!(effects.as_slice(), [Effect::PersistToken(None)]));
+        assert_eq!(state.screen, Screen::Login);
+        assert!(state.session.is_none());
+    }
+
+    #[test]
+    fn refresh_success_updates_the_session_and_retries_the_ticket() {
+        let mut state = logged_in();
+        state.session.as_mut().unwrap().refresh_token = Some("refresh-1".to_string());
+        state.pending = Some((crate::net::client::ReqId(30), PendingRequest::Refresh));
+
+        let body = serde_json::json!({
+            "access_token":"jwt-2",
+            "refresh_token":"refresh-2",
+            "expires_in":900
+        })
+        .to_string();
+        let effects = reduce(
+            &mut state,
+            Action::Net(NetEvent::HttpOk(
+                crate::net::client::ReqId(30),
+                body.into_bytes(),
+            )),
+        );
+
+        let session = state.session.as_ref().unwrap();
+        assert_eq!(session.token, "jwt-2");
+        assert_eq!(session.refresh_token.as_deref(), Some("refresh-2"));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::PersistToken(Some(_)), Effect::FetchTicket]
+        ));
+    }
+
+    #[test]
+    fn rejected_refresh_token_logs_out() {
+        let mut state = logged_in();
+        state.session.as_mut().unwrap().refresh_token = Some("refresh-1".to_string());
+        state.pending = Some((crate::net::client::ReqId(40), PendingRequest::Refresh));
+
+        let effects = reduce(
+            &mut state,
+            Action::Net(NetEvent::HttpErr(
+                crate::net::client::ReqId(40),
+                HttpError {
+                    status: Some(401),
+                    message: "expired".to_string(),
+                },
+            )),
+        );
+
+        assert!(matches!(effects.as_slice(), [Effect::PersistToken(None)]));
+        assert_eq!(state.screen, Screen::Login);
+        assert!(state.session.is_none());
     }
 
     #[test]
@@ -882,6 +1065,50 @@ mod tests {
         );
         assert_eq!(state.stats.snapshots, 1);
         assert_eq!(state.stats.last_bytes, 1234);
+    }
+
+    #[test]
+    fn rematch_snapshot_closes_the_match_over_screen() {
+        let mut state = logged_in();
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(fixture("server_room_state.json")),
+                bytes: 100,
+            }),
+        );
+
+        // The match ends: the results panel takes over.
+        let mut over = fixture("server_snapshot.json");
+        if let ServerMessage::Snapshot { snapshot, .. } = &mut over {
+            snapshot.tick = 100;
+            snapshot.phase = GamePhase::MatchOver {
+                winner: RoundWinner::Draw,
+            };
+        }
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(over),
+                bytes: 100,
+            }),
+        );
+        assert_eq!(state.screen, Screen::MatchOver);
+
+        // A rematch resets the phase and only broadcasts snapshots: the panel
+        // must close without waiting for a room_state that never comes.
+        let mut restarted = fixture("server_snapshot.json");
+        if let ServerMessage::Snapshot { snapshot, .. } = &mut restarted {
+            snapshot.tick = 101;
+        }
+        reduce(
+            &mut state,
+            Action::Net(NetEvent::Message {
+                message: Box::new(restarted),
+                bytes: 100,
+            }),
+        );
+        assert_eq!(state.screen, Screen::Match);
     }
 
     #[test]
@@ -1161,10 +1388,12 @@ mod tests {
     fn practice_creates_a_room_then_starts_it() {
         let mut state = logged_in();
         let effects = reduce(&mut state, Action::Practice);
-        assert!(matches!(
-            effects.as_slice(),
-            [Effect::Send(ClientMessage::CreatePrivateRoom { .. })]
-        ));
+        let [Effect::Send(ClientMessage::CreatePrivateRoom { mode, map_id })] = effects.as_slice()
+        else {
+            panic!("practice must create a private room, got {effects:?}");
+        };
+        assert_eq!(mode, "classic_4", "practice is host + three bots");
+        assert_eq!(*map_id, 1);
 
         let effects = reduce(
             &mut state,

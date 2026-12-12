@@ -52,6 +52,55 @@ async fn ws_ticket_is_single_use_and_short_lived() {
     );
 }
 
+#[tokio::test]
+async fn refresh_tokens_rotate_and_reuse_revokes_the_family() {
+    use crate::auth::refresh::{self, Rotated};
+
+    let Some(state) = test_state().await else {
+        eprintln!("skipping: Redis unavailable");
+        return;
+    };
+    let mut redis = state.redis.clone();
+    let player_id = Uuid::new_v4();
+
+    let first = refresh::issue(&mut redis, player_id, "alice", 60)
+        .await
+        .expect("first token issued");
+
+    let Rotated::Ok { session, token: second } =
+        refresh::rotate(&mut redis, &first, 60).await.expect("rotate")
+    else {
+        panic!("a live token must rotate");
+    };
+    assert_eq!(session.player_id, player_id);
+    assert_eq!(session.username, "alice");
+
+    // Presenting the already-rotated token is reuse: the family is revoked.
+    assert!(matches!(
+        refresh::rotate(&mut redis, &first, 60).await.expect("reuse"),
+        Rotated::Reused
+    ));
+    assert!(
+        matches!(
+            refresh::rotate(&mut redis, &second, 60).await.expect("after reuse"),
+            Rotated::Invalid
+        ),
+        "the rotated descendant must die with its family"
+    );
+
+    // Logout revokes the live token too.
+    let third = refresh::issue(&mut redis, player_id, "alice", 60)
+        .await
+        .expect("third token issued");
+    refresh::revoke(&mut redis, &third).await.expect("revoked");
+    assert!(matches!(
+        refresh::rotate(&mut redis, &third, 60).await.expect("after logout"),
+        Rotated::Invalid
+    ));
+    // Logging out twice is a no-op, not an error.
+    refresh::revoke(&mut redis, &third).await.expect("idempotent");
+}
+
 #[test]
 fn usernames_are_bounded_and_charset_limited() {
     use crate::auth::handlers::validate_username;

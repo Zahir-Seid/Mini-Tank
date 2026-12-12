@@ -40,9 +40,17 @@ pub fn decode_server(text: &str) -> Option<ServerMessage> {
 /// `POST /auth/register` and `POST /auth/login` response.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct AuthResponse {
-    pub token: String,
+    pub access_token: String,
+    pub refresh_token: String,
     pub player_id: Uuid,
     pub username: String,
+}
+
+/// `POST /auth/refresh` response.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct TokenPair {
+    pub access_token: String,
+    pub refresh_token: String,
 }
 
 /// `POST /auth/ws-ticket` response.

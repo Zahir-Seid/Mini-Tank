@@ -1,6 +1,7 @@
 pub mod handlers;
 pub mod jwt;
 pub mod middleware;
+pub mod refresh;
 
 #[cfg(test)]
 mod tests;
@@ -21,6 +22,10 @@ pub fn routes(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/register", post(handlers::register))
         .route("/login", post(handlers::login))
+        // The refresh token is the credential here, so these are not behind
+        // the access-token middleware.
+        .route("/refresh", post(handlers::refresh))
+        .route("/logout", post(handlers::logout))
         .merge(protected)
         // Auth payloads are tiny; reject anything larger than 16 KiB.
         .layer(DefaultBodyLimit::max(16 * 1024))

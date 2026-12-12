@@ -19,6 +19,8 @@ redis = { version = "1.0.4", features = ["tokio-comp", "connection-manager"] }
 
 # Auth
 jsonwebtoken = "9"
+# Refresh tokens are stored by their SHA-256 hash.
+sha2 = "0.11"
 
 # Config / Env
 dotenvy = "0.15"

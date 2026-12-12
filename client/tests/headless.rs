@@ -52,7 +52,7 @@ impl Client {
                     if self.token.is_none() {
                         if let Ok(auth) = serde_json::from_slice::<AuthResponse>(body) {
                             println!("{}: logged in as {}", self.username, auth.username);
-                            self.token = Some(auth.token);
+                            self.token = Some(auth.access_token);
                         } else {
                             println!("{}: bad auth response {:?}", self.username, id);
                         }

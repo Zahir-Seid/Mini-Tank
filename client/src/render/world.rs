@@ -167,59 +167,25 @@ impl Item {
 fn draw_floor(view: &MatchView, camera: &Camera) {
     let width = view.room.map.width;
     let height = view.room.map.height;
+
+    // Apron: the floor plane extended until it covers the whole window, so
+    // wide screens never show empty background beside the arena diamond.
+    let (min_x, min_y, max_x, max_y) =
+        camera.visible_world_rect(screen_width(), screen_height());
+    floor_quad(camera, min_x, min_y, max_x, max_y, shade(theme::FLOOR, 0.7));
+    floor_grid(camera, min_x, min_y, max_x, max_y, alpha(theme::GRID, 150));
+
+    // The playable arena sits on the apron, a touch brighter.
+    floor_quad(camera, 0.0, 0.0, width, height, color(theme::FLOOR));
+    floor_grid(camera, 0.0, 0.0, width, height, color(theme::GRID));
+
+    // Arena border.
     let corners = [
         camera.point(0.0, 0.0),
         camera.point(width, 0.0),
         camera.point(width, height),
         camera.point(0.0, height),
     ];
-
-    let floor = color(theme::FLOOR);
-    draw_triangle(
-        vec2(corners[0].0, corners[0].1),
-        vec2(corners[1].0, corners[1].1),
-        vec2(corners[2].0, corners[2].1),
-        floor,
-    );
-    draw_triangle(
-        vec2(corners[0].0, corners[0].1),
-        vec2(corners[2].0, corners[2].1),
-        vec2(corners[3].0, corners[3].1),
-        floor,
-    );
-
-    // Soft centre glow: the projected arena bounding ellipse.
-    let (cx, cy) = camera.point(width / 2.0, height / 2.0);
-    let span = camera.len(width + height);
-    draw_ellipse(cx, cy, span, span * 0.5, 0.0, alpha(theme::ACCENT, 8));
-    draw_ellipse(
-        cx,
-        cy,
-        span * 0.6,
-        span * 0.3,
-        0.0,
-        alpha(theme::ACCENT, 6),
-    );
-
-    // Grid along both world axes.
-    let grid = color(theme::GRID);
-    let step = 80.0;
-    let steps_x = (width / step).floor() as i32;
-    for i in 0..=steps_x {
-        let x = i as f32 * step;
-        let a = camera.point(x, 0.0);
-        let b = camera.point(x, height);
-        draw_line(a.0, a.1, b.0, b.1, 1.0, grid);
-    }
-    let steps_y = (height / step).floor() as i32;
-    for i in 0..=steps_y {
-        let y = i as f32 * step;
-        let a = camera.point(0.0, y);
-        let b = camera.point(width, y);
-        draw_line(a.0, a.1, b.0, b.1, 1.0, grid);
-    }
-
-    // Arena border.
     let border = color(theme::WALL);
     for i in 0..4 {
         let a = corners[i];
@@ -262,6 +228,49 @@ fn draw_floor(view: &MatchView, camera: &Camera) {
             2.0,
             color(theme::TEAM_COLORS[team % 2]),
         );
+    }
+}
+
+/// Filled isometric rectangle between two world points.
+fn floor_quad(
+    camera: &Camera,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    fill: MacroquadColor,
+) {
+    let a = camera.point(min_x, min_y);
+    let b = camera.point(max_x, min_y);
+    let c = camera.point(max_x, max_y);
+    let d = camera.point(min_x, max_y);
+    draw_triangle(vec2(a.0, a.1), vec2(b.0, b.1), vec2(c.0, c.1), fill);
+    draw_triangle(vec2(a.0, a.1), vec2(c.0, c.1), vec2(d.0, d.1), fill);
+}
+
+/// Grid lines every 80 world units across a world rectangle.
+fn floor_grid(
+    camera: &Camera,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    grid: MacroquadColor,
+) {
+    let step = 80.0;
+    let mut x = (min_x / step).floor() * step;
+    while x <= max_x {
+        let a = camera.point(x, min_y);
+        let b = camera.point(x, max_y);
+        draw_line(a.0, a.1, b.0, b.1, 1.0, grid);
+        x += step;
+    }
+    let mut y = (min_y / step).floor() * step;
+    while y <= max_y {
+        let a = camera.point(min_x, y);
+        let b = camera.point(max_x, y);
+        draw_line(a.0, a.1, b.0, b.1, 1.0, grid);
+        y += step;
     }
 }
 
@@ -474,14 +483,6 @@ fn draw_tank(tank: &TankView, view: &MatchView, camera: &Camera) {
     draw_ellipse(
         tx,
         ty,
-        radius * 3.2,
-        radius * 1.6,
-        0.0,
-        alpha(tint, 24),
-    );
-    draw_ellipse(
-        tx,
-        ty,
         radius * 2.2,
         radius * 1.1,
         0.0,
@@ -657,7 +658,6 @@ fn draw_tank(tank: &TankView, view: &MatchView, camera: &Camera) {
         radius * 0.13,
         color(theme::BARREL),
     );
-    draw_circle(muzzle.0, muzzle_y, radius * 0.3, alpha(theme::BULLET, 45));
     draw_circle(muzzle.0, muzzle_y, radius * 0.16, color(theme::BARREL));
 
     // Status rings.
@@ -743,7 +743,6 @@ fn draw_bullet(bullet: &BulletView, camera: &Camera) {
     let length = (dx * dx + dy * dy).sqrt().max(0.001);
     let (dx, dy) = (dx / length, dy / length);
 
-    draw_circle(bx, by - lift, 9.0, alpha(theme::BULLET, 40));
     draw_line(
         bx - dx * 14.0,
         by - lift - dy * 14.0,
@@ -767,7 +766,6 @@ fn draw_powerup(powerup: &PowerupDto, camera: &Camera) {
     };
 
     draw_ellipse(px, py, 14.0, 7.0, 0.0, color(theme::SHADOW));
-    draw_circle(px, py - lift, camera.len(16.0), alpha(tint, 20));
     draw_poly(px, py - lift, 4, camera.len(11.0), spin, color(tint));
     draw_poly_lines(
         px,
@@ -793,7 +791,6 @@ fn draw_flag(flag: &FlagDto, camera: &Camera) {
     let tint = theme::TEAM_COLORS[flag.team as usize % 2];
 
     draw_ellipse(fx, fy, 16.0, 8.0, 0.0, color(theme::SHADOW));
-    draw_circle(fx, fy, 12.0, alpha(tint, 18));
 
     let top = fy - camera.lift(40.0);
     let wave = (get_time() as f32 * 3.0 + flag.team as f32).sin() * 2.5;

@@ -15,6 +15,7 @@ pub fn test_config() -> Arc<Config> {
         port: 0,
         jwt_secret: "test-secret".into(),
         jwt_expiry_hours: 1,
+        refresh_token_ttl_days: 7,
         redis_url: std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".into()),
         tick_rate_hz: 30,
         countdown_secs: 5,

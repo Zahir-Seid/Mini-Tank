@@ -1,12 +1,17 @@
 use std::net::SocketAddr;
 
-use axum::{Extension, Json, extract::State, http::HeaderMap};
+use axum::{
+    Extension, Json,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::jwt::Claims;
+use crate::auth::refresh;
 use crate::error::{AppError, AppResult};
 use crate::limits::{ClientAddr, RateLimiter, client_ip};
 
@@ -26,11 +31,34 @@ pub struct LoginRequest {
     pub password: String,
 }
 
+/// Returned by register and login.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AuthResponse {
-    pub token: String,
+    pub access_token: String,
+    pub refresh_token: String,
+    /// Access-token lifetime in seconds.
+    pub expires_in: u64,
     pub player_id: Uuid,
     pub username: String,
+}
+
+/// Returned by a successful refresh (no identity: it did not change).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TokenResponse {
+    pub access_token: String,
+    pub refresh_token: String,
+    /// Access-token lifetime in seconds.
+    pub expires_in: u64,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RefreshRequest {
+    pub refresh_token: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct LogoutRequest {
+    pub refresh_token: String,
 }
 
 // -------------------------------------------------------
@@ -58,6 +86,30 @@ async fn enforce_auth_rate_limit(
         return Err(AppError::RateLimited);
     }
     Ok(())
+}
+
+/// Mint an access token plus a fresh refresh-token family.
+async fn issue_session(
+    state: &AppState,
+    player_id: Uuid,
+    username: String,
+) -> AppResult<AuthResponse> {
+    let access_token = state.jwt.generate(player_id, &username)?;
+    let mut redis = state.redis.clone();
+    let refresh_token = refresh::issue(
+        &mut redis,
+        player_id,
+        &username,
+        state.config.refresh_token_ttl_secs(),
+    )
+    .await?;
+    Ok(AuthResponse {
+        access_token,
+        refresh_token,
+        expires_in: state.jwt.expires_in_secs(),
+        player_id,
+        username,
+    })
 }
 
 /// Phase-1 identity: stable per username until Postgres lands.
@@ -107,13 +159,9 @@ pub async fn register(
     }
 
     let player_id = dev_player_id(&body.username);
-    let token = state.jwt.generate(player_id, &body.username)?;
-
-    Ok(Json(AuthResponse {
-        token,
-        player_id,
-        username: body.username,
-    }))
+    Ok(Json(
+        issue_session(&state, player_id, body.username).await?,
+    ))
 }
 
 /// Login with username and password
@@ -145,13 +193,81 @@ pub async fn login(
     }
 
     let player_id = dev_player_id(&body.username);
-    let token = state.jwt.generate(player_id, &body.username)?;
+    Ok(Json(
+        issue_session(&state, player_id, body.username).await?,
+    ))
+}
 
-    Ok(Json(AuthResponse {
-        token,
-        player_id,
-        username: body.username,
-    }))
+// -------------------------------------------------------
+// Refresh / logout
+// -------------------------------------------------------
+
+/// Exchange a refresh token for a new access token. The refresh token is
+/// rotated on every use; presenting an old one revokes the whole family.
+#[utoipa::path(
+    post,
+    path = "/auth/refresh",
+    tag = "auth",
+    request_body = RefreshRequest,
+    responses(
+        (status = 200, description = "New token pair", body = TokenResponse),
+        (status = 401, description = "Invalid, expired or reused refresh token"),
+    )
+)]
+pub async fn refresh(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    client: ClientAddr,
+    Json(body): Json<RefreshRequest>,
+) -> AppResult<Json<TokenResponse>> {
+    enforce_auth_rate_limit(&state, &headers, client.0).await?;
+
+    let mut redis = state.redis.clone();
+    let rotated = refresh::rotate(
+        &mut redis,
+        &body.refresh_token,
+        state.config.refresh_token_ttl_secs(),
+    )
+    .await?;
+
+    match rotated {
+        refresh::Rotated::Ok { session, token } => {
+            let access_token = state.jwt.generate(session.player_id, &session.username)?;
+            Ok(Json(TokenResponse {
+                access_token,
+                refresh_token: token,
+                expires_in: state.jwt.expires_in_secs(),
+            }))
+        }
+        refresh::Rotated::Reused => {
+            tracing::warn!("refresh token reuse detected - family revoked");
+            Err(AppError::InvalidRefreshToken)
+        }
+        refresh::Rotated::Invalid => Err(AppError::InvalidRefreshToken),
+    }
+}
+
+/// Revoke the session behind a refresh token. Idempotent.
+#[utoipa::path(
+    post,
+    path = "/auth/logout",
+    tag = "auth",
+    request_body = LogoutRequest,
+    responses(
+        (status = 204, description = "Session revoked"),
+    )
+)]
+pub async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    client: ClientAddr,
+    Json(body): Json<LogoutRequest>,
+) -> AppResult<StatusCode> {
+    enforce_auth_rate_limit(&state, &headers, client.0).await?;
+
+    let mut redis = state.redis.clone();
+    refresh::revoke(&mut redis, &body.refresh_token).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // -------------------------------------------------------

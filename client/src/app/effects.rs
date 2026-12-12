@@ -40,6 +40,17 @@ pub async fn run(
                     });
                 }
             }
+            Effect::RefreshToken { refresh_token } => {
+                let id = net.refresh(&refresh_token);
+                actions.push(Action::RequestStarted {
+                    id,
+                    request: PendingRequest::Refresh,
+                });
+            }
+            Effect::RevokeSession { refresh_token } => {
+                // Fire and forget: the response is ignored.
+                net.logout(&refresh_token);
+            }
             Effect::Connect { ticket } => net.connect(&ticket),
             Effect::Send(message) => net.send(&message),
             Effect::CloseSocket => net.close(),

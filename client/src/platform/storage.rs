@@ -1,7 +1,8 @@
 //! Persistent storage through Ply (file on desktop, browser storage on web).
 //!
-//! Only the JWT is persisted. A failed storage backend degrades to "no saved
-//! session": the app falls back to the Login screen.
+//! Only the session (access + refresh token, as one JSON blob) is persisted. A
+//! failed storage backend degrades to "no saved session": the app falls back
+//! to the Login screen.
 
 use ply_engine::storage::Storage;
 

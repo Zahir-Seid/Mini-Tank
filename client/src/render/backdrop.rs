@@ -1,5 +1,5 @@
-//! Animated menu backdrop: a drifting isometric grid, soft glows and a
-//! vignette. Drawn behind every non-match screen.
+//! Animated menu backdrop: a drifting isometric grid and a vignette. Drawn
+//! behind every non-match screen.
 
 use ply_engine::prelude::*;
 
@@ -50,21 +50,6 @@ pub fn draw() {
         let a = corners[i];
         let b = corners[(i + 1) % 4];
         draw_line(a.0, a.1, b.0, b.1, 2.0, alpha(theme::GOLD, 26));
-    }
-
-    // Slow glow orbs.
-    for i in 0..6 {
-        let phase = now * 0.12 + i as f32 * 1.7;
-        let x = sw * (0.5 + 0.38 * phase.cos());
-        let y = sh * (0.5 + 0.32 * (phase * 1.3).sin());
-        let tint = if i % 2 == 0 {
-            theme::ACCENT
-        } else {
-            theme::GOLD
-        };
-        for (radius, a) in [(120.0, 5u8), (72.0, 8), (34.0, 12)] {
-            draw_circle(x, y, radius, alpha(tint, a));
-        }
     }
 
     draw_vignette(sw, sh);

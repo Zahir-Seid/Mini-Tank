@@ -52,6 +52,11 @@ impl Camera {
         self.iso.lift(height)
     }
 
+    /// World-space rectangle covered by the window, `(min_x, min_y, max_x, max_y)`.
+    pub fn visible_world_rect(&self, screen_w: f32, screen_h: f32) -> (f32, f32, f32, f32) {
+        self.iso.visible_world_rect(screen_w, screen_h)
+    }
+
     /// Painter's-algorithm depth.
     pub fn depth(&self, x: f32, y: f32) -> f32 {
         self.iso.depth(x, y)

@@ -232,7 +232,14 @@ pub enum NetEvent {
 
 Ply function names were verified in M0 and are confined to `client/src/net.rs`: `net::post` and `net::request` for HTTP, and `ws_connect`, `send_text`, `recv`, and `close` for the WebSocket, which delivers `Connected`, `Text`, `Binary`, `Error`, and `Closed`. HTTP and WebSocket polling are non-blocking underneath. Ply request ids are global strings, so each `NetClient` prefixes its own.
 
-**Auth flow:** login returns a JWT, then `POST /auth/ws-ticket` with the Bearer token returns a single-use ticket, then the client connects to `/ws?ticket=...`. Browsers cannot set WebSocket headers, so the ticket works identically on every platform. A ticket is never reused, so every connect or reconnect requests a new one.
+**Auth flow:** login returns an access token (short-lived JWT) and a rotating
+refresh token, then `POST /auth/ws-ticket` with the Bearer access token returns
+a single-use ticket, then the client connects to `/ws?ticket=...`. Browsers
+cannot set WebSocket headers, so the ticket works identically on every platform.
+A ticket is never reused, so every connect or reconnect requests a new one. On
+a `401` from `/auth/ws-ticket`, the client calls `POST /auth/refresh` once and
+retries; if the refresh is also rejected, it clears the session and returns to
+Login. `/auth/logout` revokes the refresh-token family.
 
 **Connection state machine**
 
@@ -398,7 +405,8 @@ Logging uses the `log` facade. Tokens and tickets are never logged. F3 toggles t
 
 ## 15. Security Considerations
 
-- The JWT is stored in persistent storage. A ticket is single use, lives about 30 seconds, and is never stored.
+- The session (access + refresh token) is stored in persistent storage. A
+  ticket is single use, lives about 30 seconds, and is never stored.
 - Release builds require `https` and `wss`. Debug builds may use plain HTTP for localhost.
 - Treat all server data as untrusted for stability: no `unwrap` or `expect` on network data, bounds-check indices, ignore unknown message types, and reject frames over 64 KB.
 - Version mismatch is fatal. Unknown types are ignored for forward compatibility.

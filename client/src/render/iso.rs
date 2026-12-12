@@ -49,6 +49,36 @@ impl Iso {
         )
     }
 
+    /// Screen point -> world point (the inverse of [`point`]).
+    pub fn screen_to_world(&self, sx: f32, sy: f32) -> (f32, f32) {
+        let across = (sx - self.offset_x) / self.scale;
+        let along = 2.0 * (sy - self.offset_y) / self.scale;
+        ((across + along) * 0.5, (along - across) * 0.5)
+    }
+
+    /// World-space rectangle covered by the window, as
+    /// `(min_x, min_y, max_x, max_y)`. Used to extend the floor past the arena
+    /// so no empty background is visible beside the isometric diamond.
+    pub fn visible_world_rect(&self, screen_w: f32, screen_h: f32) -> (f32, f32, f32, f32) {
+        let mut min_x = f32::MAX;
+        let mut min_y = f32::MAX;
+        let mut max_x = f32::MIN;
+        let mut max_y = f32::MIN;
+        for (sx, sy) in [
+            (0.0, 0.0),
+            (screen_w, 0.0),
+            (screen_w, screen_h),
+            (0.0, screen_h),
+        ] {
+            let (x, y) = self.screen_to_world(sx, sy);
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+        (min_x, min_y, max_x, max_y)
+    }
+
     /// World direction -> screen direction (no translation).
     pub fn dir(&self, dx: f32, dy: f32) -> (f32, f32) {
         ((dx - dy) * self.scale, (dx + dy) * 0.5 * self.scale)
@@ -123,5 +153,30 @@ mod tests {
         let iso = iso();
         assert!(iso.lift(0.0).abs() < f32::EPSILON);
         assert!(iso.lift(30.0) > 0.0);
+    }
+
+    #[test]
+    fn screen_to_world_inverts_point() {
+        let iso = iso();
+        for (x, y) in [(0.0, 0.0), (400.0, 250.0), (1280.0, 720.0)] {
+            let (sx, sy) = iso.point(x, y);
+            let (rx, ry) = iso.screen_to_world(sx, sy);
+            assert!((rx - x).abs() < 1e-3 && (ry - y).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn visible_world_rect_covers_every_screen_corner() {
+        // Ultrawide: the diamond is height-bound and leaves big side gaps.
+        let (sw, sh) = (3440.0, 1440.0);
+        let iso = Iso::fit(sw, sh, 1280.0, 720.0, 28.0);
+        let (min_x, min_y, max_x, max_y) = iso.visible_world_rect(sw, sh);
+        for (sx, sy) in [(0.0, 0.0), (sw, 0.0), (sw, sh), (0.0, sh)] {
+            let (x, y) = iso.screen_to_world(sx, sy);
+            assert!(x >= min_x && x <= max_x, "x {x} outside {min_x}..{max_x}");
+            assert!(y >= min_y && y <= max_y, "y {y} outside {min_y}..{max_y}");
+        }
+        // The arena is inside the visible rect.
+        assert!(min_x < 0.0 && min_y < 0.0 && max_x > 1280.0 && max_y > 720.0);
     }
 }

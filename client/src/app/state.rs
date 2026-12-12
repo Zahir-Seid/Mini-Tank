@@ -12,8 +12,61 @@ use super::screen::{ReconnectTarget, Screen};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Session {
     pub token: String,
+    /// Rotating refresh token. `None` for legacy sessions saved before
+    /// refresh existed: those simply log out when the access token expires.
+    pub refresh_token: Option<String>,
     pub player_id: Uuid,
     pub username: String,
+}
+
+impl Session {
+    /// JSON blob written to storage. The access token is kept so a restart
+    /// does not need a refresh round-trip; the refresh token survives expiry.
+    pub fn to_storage(&self) -> String {
+        serde_json::json!({
+            "access_token": &self.token,
+            "refresh_token": &self.refresh_token,
+            "player_id": self.player_id.to_string(),
+            "username": &self.username,
+        })
+        .to_string()
+    }
+
+    /// Parse a stored session. A bare JWT (the old format) is accepted as an
+    /// access token without a refresh token.
+    pub fn from_storage(raw: &str) -> Option<Self> {
+        if !raw.trim_start().starts_with('{') {
+            return Some(Self {
+                token: raw.to_string(),
+                ..Self::default()
+            });
+        }
+        let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+        let token = value.get("access_token")?.as_str()?.to_string();
+        if token.is_empty() {
+            return None;
+        }
+        let refresh_token = value
+            .get("refresh_token")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let player_id = value
+            .get("player_id")
+            .and_then(|v| v.as_str())
+            .and_then(|text| Uuid::parse_str(text).ok())
+            .unwrap_or_default();
+        let username = value
+            .get("username")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        Some(Self {
+            token,
+            refresh_token,
+            player_id,
+            username,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -176,6 +229,8 @@ pub struct Stats {
 pub enum PendingRequest {
     Auth { register: bool },
     Ticket,
+    /// Exchanging the refresh token for a new access token.
+    Refresh,
 }
 
 pub struct AppState {
@@ -191,6 +246,9 @@ pub struct AppState {
     pub now: f64,
     /// Monotonic for the whole app session; never reset by reconnect/rematch.
     pub press_seq: u32,
+    /// A refresh was already tried for this expiry: a second 401 logs out
+    /// instead of looping.
+    pub refresh_attempted: bool,
     pub last_sent_button: bool,
     pub input_tick: u32,
     pub last_ping_at: f64,
@@ -225,6 +283,7 @@ impl Default for AppState {
             pending: None,
             now: 0.0,
             press_seq: 0,
+            refresh_attempted: false,
             last_sent_button: false,
             input_tick: 0,
             last_ping_at: 0.0,
@@ -263,5 +322,29 @@ impl AppState {
             Screen::Reconnecting { return_to } => Some(*return_to),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_storage_round_trips_and_reads_legacy_tokens() {
+        let session = Session {
+            token: "jwt".to_string(),
+            refresh_token: Some("refresh".to_string()),
+            player_id: Uuid::from_u128(7),
+            username: "alice".to_string(),
+        };
+        let restored = Session::from_storage(&session.to_storage()).expect("round trip");
+        assert_eq!(restored, session);
+
+        // Sessions saved before refresh existed are a bare JWT.
+        let legacy = Session::from_storage("old-jwt").expect("legacy token");
+        assert_eq!(legacy.token, "old-jwt");
+        assert!(legacy.refresh_token.is_none());
+
+        assert!(Session::from_storage(r#"{"refresh_token":"x"}"#).is_none());
     }
 }

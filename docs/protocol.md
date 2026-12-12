@@ -367,13 +367,16 @@ Sent when the room's broadcast channel closes (room torn down).
 
 ## 5. HTTP endpoints
 
-All endpoints except `/auth/register`, `/auth/login` and `/ws` require
-`Authorization: Bearer <JWT>`. Player identity is always taken from the token.
+All endpoints except `/auth/register`, `/auth/login`, `/auth/refresh`,
+`/auth/logout` and `/ws` require `Authorization: Bearer <JWT>`. Player identity
+is always taken from the token.
 
 | method | path | body | response |
 | --- | --- | --- | --- |
-| POST | `/auth/register` | `{username, password}` | `{token, player_id, username}` |
-| POST | `/auth/login` | `{username, password}` | `{token, player_id, username}` |
+| POST | `/auth/register` | `{username, password}` | `{access_token, refresh_token, expires_in, player_id, username}` |
+| POST | `/auth/login` | `{username, password}` | `{access_token, refresh_token, expires_in, player_id, username}` |
+| POST | `/auth/refresh` | `{refresh_token}` | `{access_token, refresh_token, expires_in}` |
+| POST | `/auth/logout` | `{refresh_token}` | `204` |
 | POST | `/auth/ws-ticket` | — (Bearer) | `{ticket, expires_in}` |
 | POST | `/matchmaking/join` | `{mode}` | `{queued, mode, match_found}` |
 | POST | `/matchmaking/leave` | `{mode}` | `{removed}` |
@@ -462,6 +465,9 @@ keeps the keys above as the source of truth.
 - Protected HTTP endpoints require `Authorization: Bearer <JWT>`. A missing,
   malformed, expired or invalid token returns `401`; an authenticated player
   attempting a forbidden action returns `403`.
+- Refresh tokens are opaque, rotate on every use and are stored in Redis by
+  hash. Presenting an already-rotated token revokes its whole family (`401`).
+  Logout revokes the family; the client logs out when a refresh fails.
 - `GET /ws` requires a ticket. A missing/empty ticket or an already-redeemed
   one returns `401`.
 - CORS is an explicit allowlist from `CORS_ORIGINS` (comma-separated). Empty

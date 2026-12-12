@@ -80,6 +80,18 @@ impl NetClient {
         self.post("/auth/ws-ticket", None, Some(token))
     }
 
+    /// Exchange a refresh token for a new access/refresh pair.
+    pub fn refresh(&mut self, refresh_token: &str) -> ReqId {
+        let body = serde_json::json!({ "refresh_token": refresh_token }).to_string();
+        self.post("/auth/refresh", Some(&body), None)
+    }
+
+    /// Revoke the session behind a refresh token (logout).
+    pub fn logout(&mut self, refresh_token: &str) -> ReqId {
+        let body = serde_json::json!({ "refresh_token": refresh_token }).to_string();
+        self.post("/auth/logout", Some(&body), None)
+    }
+
     /// Open a WebSocket for `ticket`. Each call uses a fresh connection id;
     /// any previous socket is closed first.
     pub fn connect(&mut self, ticket: &str) {

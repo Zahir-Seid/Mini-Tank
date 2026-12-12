@@ -38,6 +38,7 @@ services:
       # Required, 32+ characters (release startup refuses weak/example secrets).
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET to a 32+ character secret}
       JWT_EXPIRY_HOURS: 24
+      REFRESH_TOKEN_TTL_DAYS: 7
       REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379
       TICK_RATE_HZ: 30
       COUNTDOWN_SECS: 5
