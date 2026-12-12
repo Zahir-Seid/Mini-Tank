@@ -107,6 +107,8 @@ async fn main() {
     let mut debug_log_at = 0.0f64;
     // Self-playing bot match behind the Home menu.
     let mut attract = Attract::new();
+    // Cached half-resolution target: upscaling it blurs the ambient fight.
+    let mut attract_target: Option<(u32, u32, RenderTarget)> = None;
 
     loop {
         let now = get_time();
@@ -184,15 +186,44 @@ async fn main() {
             world::draw(view, &camera, app.settings.screen_shake);
             hud::draw_hud(&app);
         } else if matches!(app.screen, Screen::Home) {
-            // Ambient bot fight, dimmed so it reads as motion behind glass.
-            let camera = Camera::new(screen_width(), screen_height());
-            world::draw(attract.view(), &camera, false);
+            // Ambient bot fight: rendered at half resolution and upscaled so
+            // it reads as a soft, out-of-focus motion behind the glass.
+            let (sw, sh) = (screen_width(), screen_height());
+            let (tw, th) = (((sw * 0.4) as u32).max(1), ((sh * 0.4) as u32).max(1));
+            if attract_target.as_ref().map(|(w, h, _)| (*w, *h)) != Some((tw, th)) {
+                let target = render_target(tw, th);
+                target.texture.set_filter(FilterMode::Linear);
+                attract_target = Some((tw, th, target));
+            }
+            let target = &attract_target.as_ref().expect("just created").2;
+
+            let mut target_camera = Camera2D::from_display_rect(Rect::new(0.0, 0.0, sw, sh));
+            target_camera.render_target = Some(target.clone());
+            set_camera(&target_camera);
+            clear_background(ply_engine::prelude::MacroquadColor::new(
+                0.04, 0.05, 0.08, 1.0,
+            ));
+            world::draw(attract.view(), &Camera::new(sw, sh), false);
+            set_default_camera();
+
+            draw_texture_ex(
+                &target.texture,
+                0.0,
+                0.0,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(sw, sh)),
+                    flip_y: true,
+                    ..Default::default()
+                },
+            );
+            // Light veil: the blur already pushes the fight back.
             draw_rectangle(
                 0.0,
                 0.0,
-                screen_width(),
-                screen_height(),
-                ply_engine::prelude::MacroquadColor::new(0.04, 0.05, 0.08, 0.8),
+                sw,
+                sh,
+                ply_engine::prelude::MacroquadColor::new(0.04, 0.05, 0.08, 0.35),
             );
         } else {
             backdrop::draw();

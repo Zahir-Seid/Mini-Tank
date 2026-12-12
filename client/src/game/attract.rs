@@ -56,7 +56,8 @@ impl Attract {
             let bot_seed = seed ^ (id.as_u128() as u64).rotate_left(17) ^ i as u64;
             brains.insert(id, BotBrain::new(id, bot_seed, tuning.bot.skill));
         }
-        state.start_countdown();
+        // The menu wants action immediately: skip the ready-up countdown.
+        state.phase = GamePhase::InProgress;
 
         let grid = NavGrid::build(&state.map, &state.obstacles, &tuning);
         let mut view = MatchView::new(state.room_state_dto(ROOM_ID));
