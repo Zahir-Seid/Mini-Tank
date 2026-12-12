@@ -39,16 +39,12 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y \
     libssl3 \
     ca-certificates \
-    # Staging runs an ephemeral Redis inside this container (no add-on host).
-    redis-server \
-    redis-tools \
     && rm -rf /var/lib/apt/lists/* \
     # Run as an unprivileged user; the binary is read/execute only.
     && useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin minitank
 
 # Copy binary from builder
 COPY --from=builder /app/target/release/mini-Tank ./mini-tank
-COPY entrypoint.sh ./entrypoint.sh
 
 # No baked-in .env: secrets come from the environment (compose or orchestrator).
 ENV RUST_LOG=warn
@@ -57,5 +53,4 @@ USER minitank
 
 EXPOSE 3000
 
-ENTRYPOINT ["/bin/sh", "/app/entrypoint.sh"]
 CMD ["./mini-tank"]
